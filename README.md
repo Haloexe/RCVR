@@ -1,5 +1,8 @@
 # RCVR — VR mod for Star Wars: Republic Commando
 
+> [!WARNING]
+> **Made by AI, not reviewed by humans.** RCVR's code, this manual and the release notes were written by Claude, an AI model made by Anthropic, for Haloexe. No human has reviewed the code: it has only been tried out by playing the game. Expect bugs, and use it at your own risk. As the licence says, it comes with no warranty.
+
 RCVR is a single drop-in `d3d8.dll`. No game files are changed.
 
 RCVR carries none of the game's art. The models and textures it draws with - the commando's gloves and his hands on each gun, the wrist knife, the clone guns' ammo counters, the DC-17m's power cells, the anti-armour round, the Trandoshan guns' magazines and the sniper scope's overlay - are read from your own copy of the game when it starts (`GameData\Animations\hudarms.ukx`, `Textures\hudarmstextures.utx`, `pickuptextures.utx`, `framefx.utx`, `StaticMeshes\weapons.usx`), made exactly as RCVR used to carry them. So is what RCVR measures on the game's models: the commando's hand bones and poses (for the full body's own hands), and which parts of each gun model come apart (the DC-17m's modules and barrel, the magazines, slides and drums). The log says `Game art: everything read from the game's own files` once that's done, a moment after the game starts.
@@ -519,7 +522,11 @@ Bad values never reach the engine either: a location, size or grenade throw that
 | No laser in menus | "Laser pointer in menus" is off (`LaserPointer=0`), or the log says `Laser pointer: SteamVR overlays not available`. The triggers then select as before. |
 | `Body: can't size the body here` or `Body: its skeleton didn't turn ...` | The engine didn't take a change the way RCVR expected. The body is then drawn at the game's size, or turned through the game's own `SetRotation`. Send the log if it looks wrong. |
 
-## Licence
+## Credits and licence
+
+- **Made by AI.** RCVR's code and documentation were written by Claude, an AI model made by Anthropic, for Haloexe, who tested it in VR. No human has reviewed the code.
+- **Built with** d3d8to9 (Patrick Mours), MinHook (Tsuda Kageyu) and the OpenVR SDK (Valve). Its reading of the game's files follows UE Viewer (Konstantin Nosov), and its texture shrinking Pillow's Lanczos filter (Secret Labs AB, Fredrik Lundh and contributors).
+- **Star Wars: Republic Commando** is not part of RCVR. RCVR is a free fan-made mod, not made, endorsed or supported by Lucasfilm, Disney, LucasArts or Aspyr.
 
 RCVR's own code is under the MIT licence (`LICENSE`). The libraries it's built with keep their own licences (`third_party/`, listed in `release/THIRD-PARTY-NOTICES.txt`). RCVR contains none of the game's files or art: everything of the game's it shows is read from your own copy of Star Wars: Republic Commando as it runs, so you need the game to use it.
 

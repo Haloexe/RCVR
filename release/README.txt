@@ -2,6 +2,12 @@ RCVR - VR for Star Wars: Republic Commando
 Early access, build @VERSION@
 ==============================================================================
 
+!! WARNING: MADE BY AI, NOT REVIEWED BY HUMANS !!
+RCVR (its code, this guide and the manual) was written by Claude, an AI
+model made by Anthropic, for Haloexe. No human has reviewed the code: it has
+only been tried out by playing the game. Expect bugs, and use it at your own
+risk. As its licence says, it comes with no warranty.
+
 RCVR puts Republic Commando in VR: head tracking in stereo 3D, both hands
 tracked, your gun in your hand and aimed where it points, and the commando's
 gear made physical - holsters on your body, reloading by hand, the DC-17m's
@@ -191,6 +197,9 @@ KNOWN LIMITS OF THIS EARLY BUILD
 
 CREDITS AND LICENCES
 --------------------
+RCVR was written by Claude, an AI model made by Anthropic, for Haloexe,
+who tested it in VR. No human has reviewed its code.
+
 RCVR is a free fan-made mod. It is not made, endorsed or supported by
 Lucasfilm, Disney, LucasArts or Aspyr. You need your own copy of Star Wars:
 Republic Commando. RCVR's own code is under the MIT licence
