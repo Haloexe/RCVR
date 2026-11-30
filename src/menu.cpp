@@ -1,4 +1,4 @@
-// RCVR - in-headset settings menu (numpad + or both stick clicks... see Menu_* below).
+// RCVR - in-headset settings menu (numpad +, or the right stick held in: motion.cpp... see Menu_* below).
 //
 // A SteamVR overlay panel that floats in front of you. It is drawn with GDI into a bitmap and
 // copied into a D3D11 texture whenever something changes. While it is open, the controllers drive
@@ -259,7 +259,7 @@ static Item g_items[] = {
     { IT_FLOAT,  "Glove roll",             "HandRoll", &g_cfg.handRoll, 0, 0, 5, -180, 180, "%+.0f deg", 1, 0, 0, 0, 0, 0 },
 
     { IT_HEADER, "" },
-    { IT_ACTION, "Close menu", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActClose, "Numpad + also closes it." },
+    { IT_ACTION, "Close menu", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActClose, "Numpad +, B, or holding the right stick in also closes it." },
 };
 static const int kNumItems = sizeof(g_items) / sizeof(g_items[0]);
 
@@ -359,7 +359,7 @@ static bool Init()
     auto font = [](int h, int w) { return CreateFontA(-h, 0, 0, 0, w, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Segoe UI"); };
     g_fTitle = font(44, FW_BOLD); g_fItem = font(30, FW_NORMAL); g_fSmall = font(24, FW_NORMAL); g_fHelp = font(20, FW_NORMAL);
     SetBkMode(g_dc, TRANSPARENT);
-    Log("Menu ready (numpad + opens it; the - key opens its weapon spawner)");
+    Log("Menu ready (numpad + or the right stick held in opens it; the - key opens its weapon spawner)");
     return true;
 }
 
@@ -655,7 +655,7 @@ void Menu_Toggle()
         Log("Menu closed");
         Motion_BodyCalStop();
         Motion_SwallowButtons();          // the button that closed it doesn't reach the game
-        SetPage(0);                       // numpad + / the stick clicks open the settings next time
+        SetPage(0);                       // numpad + / the right stick held in open the settings next time
     }
 }
 

@@ -1423,9 +1423,27 @@ void Motion_PumpInput(void* engine, void* viewport)
         return;
     }
 
+    // ---- the RCVR menu from the controllers: the right stick (the gun hand's) held in for 0.8 s opens it, anywhere -
+    // in the game, its menus or the RCVR menu itself (where it closes it again). A shorter press is the stick click's
+    // own (the headlamp), sent as the stick comes back up.
+    static const double kMenuHoldSec = 0.8;
+    static double rcDownAt = 0.0;
+    static bool rcHeld = false;
+    bool rcTap = false;
+    if (eRClick.pressed) { rcDownAt = NowSec(); rcHeld = false; }
+    if (eRClick.down && !rcHeld && NowSec() - rcDownAt >= kMenuHoldSec) {
+        rcHeld = true;
+        Menu_Toggle();
+        Buzz(1, 2000, 0.06);
+        static int ml = 0;
+        if (ml++ < 8) Log("RCVR menu: right stick held in - menu %s", Menu_IsOpen() ? "open" : "closed");
+    }
+    if (eRClick.released && !rcHeld) rcTap = true;
+
     // ---- RCVR settings menu open: the controllers drive it
     if (Menu_IsOpen()) {
         ReleaseAll(); g_moveX = g_moveY = 0;
+        ServiceBuzz();                               // (the buzz as it opened - the game's own UpdateMelee doesn't run here)
         float sx = fabsf(rx) > fabsf(lx) ? rx : lx, sy = fabsf(ry) > fabsf(ly) ? ry : ly;
         int dir = sy > 0.6f ? 1 : sy < -0.6f ? 2 : sx < -0.6f ? 3 : sx > 0.6f ? 4 : 0;
         static int lastDir = 0, reps = 0; static DWORD next = 0;
@@ -1446,6 +1464,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     static bool inMenu = false;
     if (VR_InScreenMode()) {
         if (!inMenu) { ReleaseAll(); g_moveX = g_moveY = 0; inMenu = true; }
+        ServiceBuzz();                               // (the buzz as the RCVR menu closed, back on the game's menu)
         static DWORD nextRepeat = 0; static int lastDir = 0;
         float sx = fabsf(rx) > fabsf(lx) ? rx : lx, sy = fabsf(ry) > fabsf(ly) ? ry : ly;
         int dir = sy > 0.6f ? IK_Up : sy < -0.6f ? IK_Down : sx < -0.6f ? IK_Left : sx > 0.6f ? IK_Right : 0;
@@ -1525,7 +1544,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     DualUpdate(dt);
     HoldKey(g_cfg.keyUse,      eX.down);                     // X: use / interact
     if (eY.pressed)      TapKey(g_cfg.keyMenu);              // Y: pause menu
-    if (eRClick.pressed) TapKey(g_cfg.keyHeadlamp);          // right stick click: headlamp
+    if (rcTap) TapKey(g_cfg.keyHeadlamp);                    // right stick click (a tap - held in, it's the RCVR menu): headlamp
     UpdateMelee();
     // ---- squad orders (the game's F1-F4): hold the left stick in + flick the right stick.
     //   up = Search & Destroy, left = Form Up, right = Secure Position, down = Recall

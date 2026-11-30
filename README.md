@@ -77,7 +77,7 @@ These keys are chosen so they don't clash with the game's own bindings. In Repub
 | Scroll Lock | Head tracking on/off |
 | F10 | Virtual screen: auto → always screen → always VR |
 | F11 | Stereo mode: both eyes every frame → mono → alternating eyes |
-| Numpad + | RCVR settings menu in the headset (both stick clicks open it too) |
+| Numpad + | RCVR settings menu in the headset (holding the right stick in opens it too) |
 | − (main keyboard, not numpad) | Weapon spawner (see below) |
 | Numpad * / / | Zoom the image in / out (`ViewTrim`) |
 | Numpad 0 | Zoom A/B: switch between true-to-life angles (1.0) and your own zoom |
@@ -97,7 +97,8 @@ All keys can be remapped in `rcvr.ini`. Every 5 seconds the log records a `Perf:
 | B | Reload (with physical reloading: eject the DC-17m's power cell / the heavy repeater's magazine) |
 | Right stick left/right | Snap turn 30° (or smooth turn, `SnapTurn=0`) |
 | Right stick up/down | Next / previous weapon (turn off with "Stick switches weapons" in the RCVR menu, `StickWeaponSwitch=0`) |
-| Right stick click | Headlamp: switches the visor's low-light mode (night vision) on and off |
+| Right stick click | Headlamp: switches the visor's low-light mode (night vision) on and off (as the stick comes back up) |
+| Right stick held in (0.8 s) | RCVR menu: opens it (in the game or its menus) and closes it again. A short buzz says it worked |
 | Left stick | Move (analog; a gentle push walks) |
 | Left stick click | Crouch toggle |
 | Left trigger | Throw grenade (physical grenades: arms the grenade in that hand; with nothing in it, the game's own throw) |
@@ -124,7 +125,7 @@ How it works:
 
 In a menu, a laser comes out of your gun hand's controller: a thin blue beam, with a dot where it meets the menu. Point, and pull the trigger to click. Pull the other controller's trigger while it points at the menu and the laser moves to that hand. It works on both kinds of menu:
 
-- **The RCVR menu.** Point at a row to pick it; its help shows at the bottom. Pull the trigger on it: a switch toggles, an action runs, a gun or turret on the weapon spawner page is yours. A value has a `<` and a `>`: point at the left or right half of the value and click to step it down or up, and hold the trigger there to keep stepping (faster after a while). A choice also steps on by clicking its name. "more above" and "more below" scroll a page when you click them. A tick in your hand tells you you're on another row, and a firmer one that you clicked. The sticks, A and B work as before: the stick moves the pick away from the row the laser is on, and pointing at another row picks that one.
+- **The RCVR menu** (hold the right stick in for a moment, or press numpad +; the same again, or B, closes it). Point at a row to pick it; its help shows at the bottom. Pull the trigger on it: a switch toggles, an action runs, a gun or turret on the weapon spawner page is yours. A value has a `<` and a `>`: point at the left or right half of the value and click to step it down or up, and hold the trigger there to keep stepping (faster after a while). A choice also steps on by clicking its name. "more above" and "more below" scroll a page when you click them. A tick in your hand tells you you're on another row, and a firmer one that you clicked. The sticks, A and B work as before: the stick moves the pick away from the row the laser is on, and pointing at another row picks that one.
 - **The game's own menus** (the virtual screen). The game's mouse cursor goes under the dot, and the trigger is its left button. RCVR puts the Windows cursor on that spot of the game's window, which the engine follows, and also writes the spot into the menus' own cursor variables where it finds any (`Menus' mouse:` in the log lists what it found). Clicks only go to the game's window: if another window is over it there, or the game isn't the window in front, there's no click (`Laser: click not sent` in the log). On a loading screen or a film a click is like a key. With the screen forced on by F10 while you play, there's no click, so it can't fire your gun.
 
 Pointing at nothing, the beam is short and fades out, and the trigger does nothing; A still selects. Turn the laser off with "Laser pointer in menus" in the RCVR menu (`LaserPointer=0`): then the triggers select again, as before.

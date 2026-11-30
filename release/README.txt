@@ -70,7 +70,8 @@ FIRST TIME IN
   fill your headset.
 - Face forward and press F6 to recenter (or "Recenter view" in the RCVR
   menu). Recenter standing up if you play standing.
-- Click both thumbsticks together to open the RCVR menu (or press numpad +).
+- Hold the right thumbstick in for about a second to open the RCVR menu (or
+  press numpad +). Hold it in again, or press B, to close it.
   Everything RCVR does can be switched on or off and tuned there. Changes
   save at once.
 - A Quest on Link runs at 72 Hz unless you change it. 90 Hz or more feels
@@ -96,7 +97,7 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
                          grenade or an attachment from your chest
   X .................... use / interact (get on and off turrets)
   Y .................... pause menu
-  Both stick clicks .... RCVR menu
+  Hold right stick in .. RCVR menu (about a second; again to close it)
   Punch or slash with your free hand: the wrist knife.
   Swing the gun hard:   a gun bash.
 
