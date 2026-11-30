@@ -1,0 +1,209 @@
+RCVR - VR for Star Wars: Republic Commando
+Early access, build @VERSION@
+==============================================================================
+
+RCVR puts Republic Commando in VR: head tracking in stereo 3D, both hands
+tracked, your gun in your hand and aimed where it points, and the commando's
+gear made physical - holsters on your body, reloading by hand, the DC-17m's
+attachments, grenades you throw, a sniper scope you look through.
+
+It's one drop-in file, d3d8.dll. No game files are changed, and RCVR carries
+none of the game's art: the models and textures it draws with (the
+commando's gloves, his hands on each gun, ammo counters, power cells and
+magazines, the scope's overlay) are read from your own copy of the game
+when it starts.
+
+This is an early build: expect rough edges. If something goes wrong, the log
+file says what happened (see SOMETHING WRONG? below).
+
+
+REQUIREMENTS
+------------
+- Star Wars: Republic Commando for PC (Steam or GOG).
+- A PC VR headset with motion controllers, running through SteamVR: a Quest
+  over Link, Air Link, Steam Link or Virtual Desktop, an Index, a Vive...
+  RCVR was made and tested with a Quest 3 and its Touch controllers.
+- SteamVR.
+- The Microsoft DirectX End-User Runtime (d3dx9_43.dll). Most PCs that play
+  games already have it.
+
+
+INSTALL
+-------
+1. Find your Republic Commando folder: the one with
+   GameData\System\SWRepublicCommando.exe in it. On Steam that's usually
+     C:\Program Files (x86)\Steam\steamapps\common\Star Wars Republic Commando
+
+2. Copy the GameData folder from this zip into it. That puts three files into
+   GameData\System: d3d8.dll, openvr_api.dll and rcvr.ini.
+   (Windows asks for permission to copy into Program Files: click Continue.)
+
+3. Steam only: in your Steam Library, right-click Republic Commando, choose
+   Properties > General and untick "Use Desktop Game Theatre while SteamVR is
+   active". Otherwise Steam shows the game on a flat floating screen.
+
+4. Start SteamVR, then the game: from Steam, or with "Play RC in VR.bat" from
+   this zip (put it in the Republic Commando folder, next to GameData).
+
+If a box says d3dx9_43.dll is missing, install the DirectX End-User Runtime
+from Microsoft's website.
+
+Updating to a newer RCVR: copy just the new d3d8.dll over the old one. Keep
+your rcvr.ini: it holds your settings.
+
+Uninstalling: delete d3d8.dll, openvr_api.dll and rcvr.ini from
+GameData\System.
+
+
+FIRST TIME IN
+-------------
+- Menus, loading screens and films show on a big flat screen in front of you.
+  Point a controller at it and pull the trigger to click.
+- In the game's video options, turn VSync off (SteamVR paces the frames) and
+  pick a high resolution. RCVR widens the game's field of view by itself to
+  fill your headset.
+- Face forward and press F6 to recenter (or "Recenter view" in the RCVR
+  menu). Recenter standing up if you play standing.
+- Click both thumbsticks together to open the RCVR menu (or press numpad +).
+  Everything RCVR does can be switched on or off and tuned there. Changes
+  save at once.
+- A Quest on Link runs at 72 Hz unless you change it. 90 Hz or more feels
+  much smoother: set it in the app that streams to your headset (the Meta
+  Quest Link app, Steam Link or Virtual Desktop).
+
+
+CONTROLS
+--------
+For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
+
+  Right trigger ........ fire
+  Right grip ........... hold your gun (squeeze at a holster to take a gun,
+                         let go to put it back)
+  A .................... jump
+  B .................... reload (eject the gun's cell or magazine)
+  Right stick .......... turn (snap turns; smooth turning in the RCVR menu)
+  Right stick click .... headlamp / night vision
+  Left stick ........... move
+  Left stick click ..... crouch
+  Left trigger ......... throw a grenade (arms one you hold in that hand)
+  Left grip ............ brace the gun with both hands; take a cell, a
+                         grenade or an attachment from your chest
+  X .................... use / interact (get on and off turrets)
+  Y .................... pause menu
+  Both stick clicks .... RCVR menu
+  Punch or slash with your free hand: the wrist knife.
+  Swing the gun hard:   a gun bash.
+
+  Keyboard: F6 recenter, F10 virtual screen (auto / always / never),
+  F11 stereo mode, Scroll Lock head tracking on/off, numpad + RCVR menu,
+  - (main keyboard) weapon spawner, F12 move the gun in your hand.
+
+
+MENUS
+-----
+Point a controller at a menu - the game's own, or the RCVR menu - and a laser
+shows where you're pointing. Pull that controller's trigger to click. Pull the
+other controller's trigger to move the laser to that hand.
+
+In the RCVR menu, point at a setting to see what it does, and click its < or >
+to change it (hold the trigger to keep going).
+
+The sticks still move through menus, A selects and B goes back. To turn the
+laser off, use "Laser pointer in menus" in the RCVR menu.
+
+
+YOUR GEAR
+---------
+Holsters    Your pistol is on your gun-hand hip, the DC-17m over your
+            gun-hand shoulder, and a gun you picked up over the other
+            shoulder. Reach there and squeeze the gun hand's grip to draw;
+            let go to holster it.
+
+Two hands   Squeeze your other hand's grip under the front of the gun to aim
+            with both hands.
+
+Reloading   B ejects the cell or magazine. Squeeze your free hand's grip at
+            your chest for a new one, and push it into the gun - on the
+            DC-17m, into the well on its left side. Every gun has its own
+            way: the shotgun takes shells in its side and pumps, the
+            concussion rifle breaks open, the bowcaster takes a bar on top,
+            the rocket launcher a drum. Manual.md has each one.
+
+DC-17m      The sniper and anti-armour modules hang on your chest, and the
+attachments blaster barrel is one too. To switch modes: take the barrel off
+            (grab it on top and pull your hand away), then hold a module along
+            the gun in front of where it goes and push it back until it locks.
+            To take a module off, squeeze on it - or brace the gun's front and
+            pull that hand forward off the muzzle.
+
+Grenades    They hang on your chest on the gun-hand side. Take one with an
+            empty hand, pull that hand's trigger to arm it, and throw it.
+
+Sniper      With the sniper module on, raise the scope to your eye. Right
+scope       stick up and down zooms.
+
+Melee       Punch or slash with your free hand and the wrist knife comes out.
+
+Turrets     Walk up and press X. Squeeze a grip on the gun to take hold of it:
+            it follows your hands at its own speed. Either trigger fires; X
+            gets off again.
+
+Weapon      Press - on the keyboard (or WEAPONS in the RCVR menu) for any gun,
+spawner     grenades, full ammo or a turret, anywhere.
+
+Full body   Experimental, so off to start: "Full body (experimental)" in the
+            RCVR menu. Crouching for real works without it. "Calibrate body
+            (T-pose)" there lets you see from your own height.
+
+
+SOMETHING WRONG?
+----------------
+Everything RCVR does goes into GameData\System\rcvr.log. Its first line names
+the build. Please include that file with any report.
+
+- The game shows on a flat screen floating in VR: Steam's Desktop Game
+  Theatre is still on (INSTALL, step 3).
+- No VR at all, and the log says "VR_Init failed": start SteamVR first.
+- It stutters: raise the headset's refresh rate (FIRST TIME IN). The log's
+  "Perf:" lines every 5 seconds show the frame rate and what took the time.
+- The world feels too big or too small: RCVR menu > VIEW > "Restore
+  recommended view settings".
+- A gun sits wrong in your hand: press F12, move it with the sticks, and
+  press F12 again to save it for that gun.
+- The game's mouse cursor doesn't follow the laser: use the sticks and A,
+  and send the log.
+- Plain grey gloves instead of the commando's, and the log says "Game art:
+  ... missing": RCVR couldn't read those from the game's files. On Steam,
+  Verify integrity of game files, and send the log.
+
+Manual.md (in this zip) describes every feature and setting in detail, with a
+longer list of what the log's messages mean.
+
+
+KNOWN LIMITS OF THIS EARLY BUILD
+--------------------------------
+- Made and tested for the single-player campaign.
+- The full body is experimental: it doesn't always keep up when you move
+  around a lot.
+- Tested on one PC with a Quest 3. Other headsets and controllers should
+  work through SteamVR, but haven't been tried yet.
+
+
+CREDITS AND LICENCES
+--------------------
+RCVR is a free fan-made mod. It is not made, endorsed or supported by
+Lucasfilm, Disney, LucasArts or Aspyr. You need your own copy of Star Wars:
+Republic Commando. RCVR's own code is under the MIT licence
+(LICENSES\RCVR-LICENSE.txt); its source is at https://github.com/Haloexe/RCVR
+
+RCVR includes:
+- d3d8to9, Copyright (C) 2015 Patrick Mours - BSD 2-clause licence
+- MinHook, Copyright (C) 2009-2017 Tsuda Kageyu (with HDE, Copyright (c)
+  2008-2009 Vyacheslav Patkov) - BSD 2-clause licence
+- OpenVR SDK, Copyright (c) 2015 Valve Corporation - BSD 3-clause licence
+- code based on UE Viewer (reading the game's model formats), Copyright
+  2022 Konstantin Nosov - MIT licence
+- code based on Pillow (its Lanczos image filter), Copyright 1997-2011
+  Secret Labs AB, 1995-2011 Fredrik Lundh, 2010 Jeffrey A. Clark and
+  contributors - MIT-CMU licence
+Their licence texts are in the LICENSES folder.

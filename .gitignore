@@ -1,0 +1,5 @@
+# build output (CMake + Ninja) and release staging (tools/make_release.sh)
+build/
+dist/
+# the game's log and anything copied in from a game folder
+*.log
