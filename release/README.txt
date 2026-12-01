@@ -44,12 +44,12 @@ INSTALL
    GameData\System: d3d8.dll, openvr_api.dll and rcvr.ini.
    (Windows asks for permission to copy into Program Files: click Continue.)
 
-3. Steam only: in your Steam Library, right-click Republic Commando, choose
-   Properties > General and untick "Use Desktop Game Theatre while SteamVR is
-   active". Otherwise Steam shows the game on a flat floating screen.
-
-4. Start SteamVR, then the game: from Steam, or with "Play RC in VR.bat" from
+3. Start SteamVR, then the game: from Steam, or with "Play RC in VR.bat" from
    this zip (put it in the Republic Commando folder, next to GameData).
+   There's nothing to change in Steam. If SteamVR shows the game on its flat
+   theater screen, the screen goes away by itself once RCVR starts VR.
+   (Older guides say to untick "Use Desktop Game Theatre" in the game's Steam
+   properties: that setting is gone from Steam, and isn't needed.)
 
 If a box says d3dx9_43.dll is missing, install the DirectX End-User Runtime
 from Microsoft's website.
@@ -76,7 +76,7 @@ FIRST TIME IN
   save at once.
 - A Quest on Link runs at 72 Hz unless you change it. 90 Hz or more feels
   much smoother: set it in the app that streams to your headset (the Meta
-  Quest Link app, Steam Link or Virtual Desktop).
+  Horizon Link app, Steam Link or Virtual Desktop).
 
 
 CONTROLS
@@ -168,9 +168,9 @@ SOMETHING WRONG?
 Everything RCVR does goes into GameData\System\rcvr.log. Its first line names
 the build. Please include that file with any report.
 
-- The game shows on a flat screen floating in VR: Steam's Desktop Game
-  Theatre is still on (INSTALL, step 3).
-- No VR at all, and the log says "VR_Init failed": start SteamVR first.
+- The game stays on a flat screen floating in VR, or there's no VR at all:
+  RCVR didn't start VR. Start SteamVR first, then the game. The log says
+  "VR_Init failed" when RCVR couldn't find SteamVR.
 - It stutters: raise the headset's refresh rate (FIRST TIME IN). The log's
   "Perf:" lines every 5 seconds show the frame rate and what took the time.
 - The world feels too big or too small: RCVR menu > VIEW > "Restore
