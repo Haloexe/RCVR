@@ -517,7 +517,8 @@ struct WeaponCfg;
 static void BBoxAxes(void* tp, WeaponCfg* w);
 struct WeaponCfg { char name[64]; float gx, gy, gz, pitch, yaw, roll, scale; int mf, mu; bool autoAxes; bool bboxTried; bool haveBox, userSized, sizeLogged; float bmin[3], bmax[3]; void* sm; const uint8_t* verts; int nVerts, vStride; bool vertsTried; bool handleTried, haveHandle; float handleA, handleU, handleLo;
                   bool socket; float sockS, sockT[3], rawMin[3], rawMax[3]; float* sockVerts; int sockGrip;
-                  int sockLGrip; float sockL[3]; };
+                  int sockLGrip; float sockL[3];
+                  void* underSm; int underIdx; };   // (its underside from the game's model: g_art.under[underIdx], for that mesh)
 static WeaponCfg g_wcfg[48];
 static int       g_numWcfg = 0;
 
@@ -917,6 +918,162 @@ static bool IsEnemyOf(void* pawn, void* other)
     bool r = UE2_CallFunction(pawn, "IsEnemy", &p) && p.ret != 0;
     if (n < 16) { cacheP[n] = other; cacheR[n] = r; ++n; }
     return r;
+}
+
+// ------------------------------------------------------------------ more vibration (each its own switch in the RCVR menu)
+// Jumping and landing (harder the further you fell), your shots landing on an enemy (a tick in the gun hand, two for a
+// kill), explosions near you (harder and longer the nearer), and footsteps (a light tap at each step, alternate hands,
+// harder running). All under "Vibration" (Haptics), and scaled by "Extra vibration strength".
+static double g_pawnSince = 0.0;           // when the pawn you play last changed (a level's own effects as it starts: not felt)
+static unsigned short HapUs(float k)       // 0..1 -> a pulse's length (SteamVR's strength), times the strength setting
+{
+    float v = k * g_cfg.hapticStrength;
+    if (!(v > 0.0f)) return 0;
+    if (v > 1.0f) v = 1.0f;
+    return (unsigned short)(250.0f + 3749.0f * v);
+}
+// Your shots landing: an enemy whose health or shields went down since the last frame, with you as the one that last
+// hit it (Pawn.LastHitBy - the game's own record; a projectile or explosion counts as its instigator's). One gone from
+// the controllers' list since (killed: its controller let go of it) with no health left counts as a kill.
+struct HitSeen { void* pawn; float health, shields; };
+static HitSeen g_hitSeen[64];
+static int     g_nHitSeen = 0;
+static void HitHaptics()
+{
+    MeleeOffs* m = MOffs();
+    static int offBy = -2;
+    if (offBy == -2) { offBy = UE2_PropOffsetIn("Pawn", "LastHitBy"); if (offBy < 0x28 || offBy > 0x2000) offBy = -1; }
+    void* pc = g_lastPC;
+    static unsigned gen = 0;
+    if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); g_nHitSeen = 0; }   // (a level gone: its pawns with it)
+    if (!m || offBy < 0 || !pc || !UE2_IsLive(pc)) { g_nHitSeen = 0; return; }
+    void* me = *(void**)((uint8_t*)pc + m->ctrlPawn);
+    void* level = *(void**)((uint8_t*)pc + m->level);
+    if (!me || !level || !UE2_IsLive(level)) { g_nHitSeen = 0; return; }
+    HitSeen now[64]; int n = 0;
+    int hits = 0, kills = 0; void* hitWho = nullptr; float hitFrom = 0.0f, hitTo = 0.0f;
+    auto byMe = [&](void* p) { return !IsBadReadPtr((uint8_t*)p + offBy, 4) && *(void**)((uint8_t*)p + offBy) == me; };
+    void* c = *(void**)((uint8_t*)level + m->ctrlList);
+    for (int guard = 0; c && guard < 256 && n < 64; ++guard) {
+        if (!UE2_IsLive(c)) break;
+        void* p = *(void**)((uint8_t*)c + m->ctrlPawn);
+        c = *(void**)((uint8_t*)c + m->nextCtrl);
+        if (!p || p == me || !UE2_IsLive(p)) continue;
+        HitSeen& h = now[n++];
+        h.pawn = p; h.health = FAt(p, m->health); h.shields = m->shields > 0 ? FAt(p, m->shields) : 0.0f;
+        for (int i = 0; i < g_nHitSeen; ++i) {
+            if (g_hitSeen[i].pawn != p) continue;
+            const HitSeen& o = g_hitSeen[i];
+            g_hitSeen[i].pawn = nullptr;                              // (seen: not one that's gone)
+            const bool hurt = h.health < o.health - 0.01f || h.shields < o.shields - 0.01f;
+            if (hurt && byMe(p) && IsEnemyOf(me, p)) {
+                ++hits; hitWho = p; hitFrom = o.health; hitTo = h.health;
+                if (h.health <= 0.0f && o.health > 0.0f) ++kills;
+            } else if (hurt && NowSec() - g_rightShotT < 0.6) {      // (just after you fired: whose hit the game says it was)
+                static int dl = 0;
+                if (dl < 6) {
+                    ++dl;
+                    void* by = IsBadReadPtr((uint8_t*)p + offBy, 4) ? nullptr : *(void**)((uint8_t*)p + offBy);
+                    char cn[64] = "?", bn[64] = "none"; UE2_ClassName(p, cn, sizeof(cn)); if (by) UE2_ClassName(by, bn, sizeof(bn));
+                    Log("Vibration: %s hurt just after you fired, but the game has it last hit by %s - not felt as yours", cn, bn);
+                }
+            }
+            break;
+        }
+    }
+    for (int i = 0; i < g_nHitSeen; ++i) {                            // gone from the list: killed by you? (a dead pawn
+        void* p = g_hitSeen[i].pawn;                                  //  may not answer IsEnemy; your squad can't die)
+        if (!p || !UE2_IsLive(p) || g_hitSeen[i].health <= 0.0f) continue;
+        if (FAt(p, m->health) <= 0.0f && byMe(p) && !ObjIs(p, "Commando")) { ++hits; ++kills; hitWho = p; hitFrom = g_hitSeen[i].health; hitTo = FAt(p, m->health); }
+    }
+    memcpy(g_hitSeen, now, sizeof(HitSeen) * (size_t)n); g_nHitSeen = n;
+    if (!hits) return;
+    int h1 = g_cfg.leftHanded ? 0 : 1;                                // the gun hand (and the other's pistol too)
+    for (int h = 0; h < 2; ++h) {
+        if (h != h1 && !DualActive()) continue;
+        if (kills) { Buzz(h, HapUs(1.0f), 0.035); BuzzLater(h, 0.09, HapUs(1.0f), 0.035); }
+        else Buzz(h, HapUs(0.7f), 0.022);
+    }
+    static int logs = 0;
+    if (logs++ < 12) {
+        char cn[64] = "?"; UE2_ClassName(hitWho, cn, sizeof(cn));
+        Log("Vibration: your hit on %s (health %.0f -> %.0f)%s", cn, hitFrom, hitTo, kills ? " - a kill" : "");
+    }
+}
+// Jumping, landing and footsteps: the pawn's Physics (walking 1, falling 2) and Velocity, once a frame.
+static void MoveHaptics(float dt)
+{
+    static int offPhys = -2, offVel = -2;
+    if (offPhys == -2) {
+        offPhys = UE2_PropOffsetIn("Actor", "Physics");  if (offPhys < 0x28 || offPhys > 0x2000) offPhys = -1;
+        offVel  = UE2_PropOffsetIn("Actor", "Velocity"); if (offVel  < 0x28 || offVel  > 0x2000) offVel  = -1;
+    }
+    static void* lastPawn = nullptr;
+    static int lastPhys = -1; static float minVz = 0.0f; static double fallT0 = 0.0;
+    static float stepDist = 0.0f; static int foot = 0;
+    void* pawn = g_viewActor;
+    double now = NowSec();
+    if (pawn != lastPawn) { lastPawn = pawn; g_pawnSince = now; lastPhys = -1; stepDist = 0.0f; }
+    if (!pawn || offPhys < 0 || offVel < 0 || !InWalkingView() || !UE2_IsLive(pawn) || IsBadReadPtr((uint8_t*)pawn + offVel, 12)) { lastPhys = -1; return; }
+    const int phys = *((uint8_t*)pawn + offPhys);
+    const FVector v = *(const FVector*)((uint8_t*)pawn + offVel);
+    const float ws = g_cfg.worldScale > 1.0f ? g_cfg.worldScale : 95.0f;
+    if (lastPhys == 1 && phys == 2) {                                 // off the ground: jumping (up), or off an edge
+        fallT0 = now; minVz = v.Z;
+        if (g_cfg.hapticJump && v.Z > 120.0f) { BuzzAtLeast(0, HapUs(0.35f), 0.045); BuzzAtLeast(1, HapUs(0.35f), 0.045); }
+    }
+    if (phys == 2 && v.Z < minVz) minVz = v.Z;
+    if (lastPhys == 2 && phys == 1 && g_cfg.hapticJump) {             // landed: as hard as you came down
+        const float impact = -minVz;                                  // (units a second, at the last frame in the air)
+        if (impact > 220.0f && now - fallT0 > 0.15) {
+            float k = (impact - 220.0f) / 700.0f; if (k > 1.0f) k = 1.0f;
+            BuzzAtLeast(0, HapUs(0.3f + 0.7f * k), 0.04 + 0.10 * k); BuzzAtLeast(1, HapUs(0.3f + 0.7f * k), 0.04 + 0.10 * k);
+            static int logs = 0;
+            if (logs++ < 6) Log("Vibration: landed at %.1f m/s (%.0f%%)", impact / ws, 100.0f * (0.3f + 0.7f * k));
+        }
+    }
+    lastPhys = phys;
+    // footsteps: a stride's ground covered on foot (longer running), a tap in one hand then the other
+    const float sp = sqrtf(v.X * v.X + v.Y * v.Y);
+    if (!g_cfg.hapticFootsteps || phys != 1 || sp < 30.0f) { stepDist = 0.0f; return; }
+    float run = (sp - 120.0f) / 280.0f; if (run < 0.0f) run = 0.0f; if (run > 1.0f) run = 1.0f;
+    const float stride = (0.70f + 0.35f * run) * ws;
+    if (stepDist == 0.0f) stepDist = 0.5f * stride;                   // (the first step half a stride after you set off)
+    stepDist += sp * dt;
+    if (stepDist >= stride) {
+        stepDist = fmodf(stepDist, stride);
+        if (stepDist == 0.0f) stepDist = 0.001f;
+        foot ^= 1;
+        const unsigned short us = HapUs(0.12f + 0.30f * run);         // one pulse now (unless that hand has a stronger buzz on)
+        if (us && !(NowSec() < g_buzzUntil[foot] && g_buzzUs[foot] > us)) Pulse(foot, us);
+    }
+}
+static void ExtraHaptics(float dt)
+{
+    if (!g_cfg.haptics || !VR_Ready()) return;
+    MoveHaptics(dt);
+    if (g_cfg.hapticHits && !g_scriptedNow) HitHaptics(); else g_nHitSeen = 0;
+}
+// An explosion's effect the game just spawned (ue2.cpp: an Emitter named ...Explo... or ...Blast...), size 1 small,
+// 2 a grenade's, 3 large: felt in both hands, harder and longer the nearer it is.
+void Motion_Explosion(const FVector& at, int size)
+{
+    if (!g_cfg.haptics || !g_cfg.hapticExplosions || !VR_Ready() || !g_haveEye || size <= 0) return;
+    if (NowSec() - g_pawnSince < 3.0) return;                         // (a level's own effects as it starts)
+    const float ws = g_cfg.worldScale > 1.0f ? g_cfg.worldScale : 95.0f;
+    const float dx = at.X - g_bodyEye.X, dy = at.Y - g_bodyEye.Y, dz = at.Z - g_bodyEye.Z;
+    const float d = sqrtf(dx * dx + dy * dy + dz * dz) / ws;          // metres
+    const float range = size >= 3 ? 45.0f : size == 1 ? 10.0f : 25.0f, full = size >= 3 ? 6.0f : 2.0f;
+    if (!(d < range)) return;
+    float k = d <= full ? 1.0f : 1.0f - (d - full) / (range - full);
+    k *= k;                                                           // (falls off quickly with distance)
+    if (size == 1) k *= 0.6f;
+    if (k < 0.04f) return;
+    const unsigned short us = HapUs(0.25f + 0.75f * k);
+    const double sec = 0.06 + 0.30 * k;
+    BuzzAtLeast(0, us, sec); BuzzAtLeast(1, us, sec);
+    static int logs = 0;
+    if (logs++ < 10) Log("Vibration: an explosion %.1f m away (%.0f%%, %.2f s)", d, 100.0f * (0.25f + 0.75f * k), sec);
 }
 // The game's own knife hit (Weapon.DoMeleeAttack: a trace from your eye along your aim, MeleeRange long),
 // aimed at the spot on the enemy you struck, long enough to reach it. Blood / sparks, bone damage and
@@ -1623,6 +1780,7 @@ void Motion_PumpInput(void* engine, void* viewport)
         if (firing && !wasFiring) g_rightShotT = NowSec();
         wasFiring = firing;
     }
+    ExtraHaptics(dt);                                        // jumping and landing, your hits, footsteps (explosions: Motion_Explosion)
 
     if (!orderMode) {
         if (Scope_Engaged() && Scope_HaveImage()) {          // looking through the sniper scope: right stick up/down zooms
@@ -2595,10 +2753,40 @@ static bool FindVerts(WeaponCfg* w)
     return false;
 }
 
+// The underside from the game's own model (art.cpp MakeUnders: from its triangles), where it's been read: the lowest
+// point of its surface under its centre line at that place along the barrel, in the frame the vertices below are in
+// (socket guns: the commando's grip frame). The nearest vertices alone could be the top of the gun or inside it, where
+// a long face has its corners far either side - that put your other hand in the gun. False: not read (yet), or not a
+// gun RCVR reads, or not one held barrel +X, top +Z.
+static bool GunUndersideArt(WeaponCfg* w, float alongU, float& bottom, float& centre)
+{
+    if (!(Art_Ready() & ART_UNDER) || !w->sm || w->mf != 0 || w->mu != 4) return false;
+    if (w->underSm != w->sm) {
+        w->underSm = w->sm; w->underIdx = -1;
+        const char* nm = UE2_IsLive(w->sm) ? UE2_ObjName(w->sm) : nullptr;
+        for (int i = 0; nm && i < g_art.nUnder && i < kNumUnder; ++i) if (_stricmp(nm, g_art.under[i].mesh) == 0) { w->underIdx = i; break; }
+        static int logs = 0;
+        if (logs++ < 16) Log("Two-handed: '%s' - your other hand holds it under %s", w->name,
+                             w->underIdx >= 0 ? "its model's own underside (read from the game's files)" : "its nearest vertices (a model RCVR doesn't read)");
+    }
+    if (w->underIdx < 0) return false;
+    const GunUnder& u = g_art.under[w->underIdx];
+    const float s = w->socket ? w->sockS : 1.0f;
+    if (!(s > 0.0f) || u.n < 2 || !(u.step > 0.0f)) return false;
+    const float tx = w->socket ? w->sockT[0] : 0.0f, ty = w->socket ? w->sockT[1] : 0.0f, tz = w->socket ? w->sockT[2] : 0.0f;
+    float f = ((alongU - tx) / s - u.x0) / u.step;
+    if (f < 0.0f) f = 0.0f;
+    if (f > (float)(u.n - 1)) f = (float)(u.n - 1);
+    int i = (int)f; if (i > u.n - 2) i = u.n - 2;
+    const float z = u.z[i] < u.z[i + 1] ? u.z[i] : u.z[i + 1];   // (the lower of the two either side: never up into a step)
+    bottom = s * z + tz; centre = s * u.yc + ty;
+    return true;
+}
 // Bottom of the gun (along its 'up' mesh axis) and its side-to-side centre, around a point `alongU`
 // mesh units in front of the grip. Both returned in mesh units, in the gun's up / right directions.
 static bool GunUnderside(WeaponCfg* w, float alongU, float& bottom, float& centre)
 {
+    if (GunUndersideArt(w, alongU, bottom, centre)) return true;
     if (!FindVerts(w)) return false;
     int a = w->mf / 2, u = w->mu / 2, c = 3 - a - u;
     float sa = (w->mf & 1) ? -1.0f : 1.0f, su = (w->mu & 1) ? -1.0f : 1.0f;

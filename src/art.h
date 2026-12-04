@@ -34,6 +34,11 @@ struct BodyGrip { int side; float wR[9]; float wT[3]; float q[15][4]; float bott
 struct PartPts { const float (*p)[3]; int n; float box[6]; };
 enum { PART_SNIPER, PART_AA, PART_BARREL, PART_SMGCLIP, PART_SMGLATCH, PART_SGSLIDE, PART_SGSHELLS, PART_CCCELL, PART_CCGRIP,
        PART_BCSHELL, PART_RLDRUM, PART_RLROCKETS, PART_RLROCKA, PART_N };
+// The underside of a gun's third-person model (motion.cpp GunUnderside: where your other hand holds it from below), from
+// its triangles: at x0 + i * step along the barrel (engine model space: x forward, z up), the lowest point of its surface
+// within a narrow band either side of its centre line (y = yc) - not inside it, as the nearest vertices could put it.
+static const int kNumUnder = 12, kUnderMax = 200;
+struct GunUnder { char mesh[24]; float x0, step, yc; int n; float z[kUnderMax]; };
 // One triangle of a gun's ammo display (motion.cpp, counter_data.h): its corners in the gun model's frame (exported
 // axes, model units, a little out from its surface), its texture coordinates before the game's panner moves them, which
 // panner that is (0 hundreds, 1 tens, 2 ones: PannerDigit100/10/1; 3 PannerCharge; 4 PannerClip), and the part of the
@@ -66,7 +71,8 @@ enum {
     ART_TRMAGS   = 32,     // the Trandoshan guns' magazines and their textures
     ART_SCOPE    = 64,     // the sniper scope's overlay
     ART_PARTS    = 128,    // the gun models' parts (and the heavy repeater's counter)
-    ART_ALL      = 255
+    ART_UNDER    = 256,    // the guns' undersides (where the other hand holds them)
+    ART_ALL      = 511
 };
 // ART_GLOVE also brings the body's own hands their bones and free-hand poses (handBone: lp, qOpen, qClose, the
 // glove's frame in bone 0's bR / bP); ART_GRIPS their grips (bodyGrip).
@@ -97,6 +103,8 @@ struct Art {
     PartPts part[PART_N];
     float partPt[1200][3];
     CtrTri ctrTranRifle[6];                        // the heavy repeater's counter (its model's own display)
+    GunUnder under[kNumUnder];                     // the guns' undersides (ART_UNDER)
+    int nUnder;
 };
 extern Art g_art;
 

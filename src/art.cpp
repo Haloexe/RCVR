@@ -1364,6 +1364,69 @@ bool MakeScope(const Package& fx, Art& a)
     return true;
 }
 
+// ---- the guns' undersides (art.h GunUnder): where your other hand goes when it holds a gun from below. RCVR used to
+// take the lowest vertex near that point along the barrel - but a long flat face has vertices only at its ends, so near
+// the middle of one the nearest vertices could be the top of the gun, or inside it: the hand ended up in the gun. From
+// the triangles instead: at each step along the barrel, the lowest point where the surface crosses that cross-section,
+// within a narrow band either side of the centre line (the middle of the muzzle end, across); then the lowest within a
+// couple of units either way, so a hollow in one cross-section (a slot, an open port) doesn't lift the hand into it.
+static bool MakeUnders(const Package& sm, Art& a)
+{
+    static const char* const kGuns[kNumUnder] = { "DC17mBlaster", "DC17mSniper", "DC17mAntiArmor", "DC15Pistol", "DC15Blaster",
+        "TrandoshanUzi", "TrandoshanShotgun", "TrandoshanRifle", "TrandoshanConc", "WookieeRocket", "WookieeBow", "EliteBeam" };
+    a.nUnder = 0;
+    for (const char* name : kGuns) {
+        StaticMesh s;
+        if (!ReadStaticMesh(sm, name, s) || s.pos.empty() || s.idx.size() < 3) { ALOG("Game art: %s's underside can't be read", name); continue; }
+        float x0 = 1e9f, x1 = -1e9f;
+        for (const V3& v : s.pos) { x0 = fminf(x0, v.x); x1 = fmaxf(x1, v.x); }
+        const float L = x1 - x0;
+        if (!(L > 2.0f)) continue;
+        float fy0 = 1e9f, fy1 = -1e9f;                     // the muzzle end, across: the centre line
+        for (const V3& v : s.pos) if (v.x > x1 - 0.15f * L) { fy0 = fminf(fy0, v.y); fy1 = fmaxf(fy1, v.y); }
+        GunUnder& u = a.under[a.nUnder];
+        snprintf(u.mesh, sizeof(u.mesh), "%s", name);
+        u.x0 = x0; u.yc = 0.5f * (fy0 + fy1);
+        u.n = kUnderMax; u.step = L / (float)(kUnderMax - 1);
+        if (u.step < 0.25f) { u.step = 0.25f; u.n = (int)(L / 0.25f) + 1; if (u.n > kUnderMax) u.n = kUnderMax; }
+        std::vector<float> raw((size_t)u.n, 1e9f);
+        for (int i = 0; i < u.n; ++i) {
+            const float x = x0 + (float)i * u.step;
+            for (float band : { 3.0f, 6.0f }) {
+                if (raw[i] < 1e8f) break;
+                for (size_t t = 0; t + 2 < s.idx.size(); t += 3) {
+                    const int ix[3] = { s.idx[t], s.idx[t + 1], s.idx[t + 2] };
+                    if (ix[0] < 0 || ix[1] < 0 || ix[2] < 0 || ix[0] >= (int)s.pos.size() || ix[1] >= (int)s.pos.size() || ix[2] >= (int)s.pos.size()) continue;
+                    for (int e = 0; e < 3; ++e) {
+                        const V3& A = s.pos[ix[e]]; const V3& B = s.pos[ix[(e + 1) % 3]];
+                        if ((A.x - x) * (B.x - x) > 0.0f || A.x == B.x) continue;
+                        const float f = (x - A.x) / (B.x - A.x), y = A.y + (B.y - A.y) * f, z = A.z + (B.z - A.z) * f;
+                        if (fabsf(y - u.yc) <= band && z < raw[i]) raw[i] = z;
+                    }
+                }
+            }
+        }
+        int have = 0;
+        for (float r : raw) if (r < 1e8f) ++have;
+        if (have < u.n / 4) { ALOG("Game art: %s's underside can't be made (only %d of %d places)", name, have, u.n); continue; }
+        for (int i = 0; i < u.n; ++i) {                    // a gap: the nearest place either way that has one
+            if (raw[i] < 1e8f) continue;
+            for (int d = 1; d < u.n; ++d) {
+                if (i - d >= 0 && raw[i - d] < 1e8f && (i + d >= u.n || raw[i + d] > 1e8f || raw[i - d] < raw[i + d])) { raw[i] = raw[i - d]; break; }
+                if (i + d < u.n && raw[i + d] < 1e8f) { raw[i] = raw[i + d]; break; }
+            }
+        }
+        const int w = (int)ceilf(2.0f / u.step);           // the lowest within two units either way
+        for (int i = 0; i < u.n; ++i) {
+            float lo = raw[i];
+            for (int j = i - w; j <= i + w; ++j) if (j >= 0 && j < u.n && raw[j] < lo) lo = raw[j];
+            u.z[i] = lo;
+        }
+        ++a.nUnder;
+    }
+    return a.nUnder > 0;
+}
+
 }   // namespace
 
 int Art_Load(const char* gameData, Art& out, ArtLogFn log)
@@ -1392,6 +1455,7 @@ int Art_Load(const char* gameData, Art& out, ArtLogFn log)
     if (okA && okT && okS && MakeTrMags(anim, tex, sm, out)) got |= ART_TRMAGS;
     if (okF && MakeScope(fx, out)) got |= ART_SCOPE;
     if (okS && MakeParts(sm, out)) got |= ART_PARTS;
+    if (okS && MakeUnders(sm, out)) got |= ART_UNDER;
     return got;
 }
 
@@ -1408,10 +1472,10 @@ static DWORD WINAPI ArtMain(LPVOID)
     char root[MAX_PATH];
     snprintf(root, sizeof(root), "%s..\\", RCVR_Dir());
     int got = Art_Load(root, g_art, Log);
-    const char* names[8] = { "glove", "grip hands", "ammo counters", "power cells", "anti-armour round", "Trandoshan magazines", "scope overlay",
-                             "gun parts" };
+    const char* names[9] = { "glove", "grip hands", "ammo counters", "power cells", "anti-armour round", "Trandoshan magazines", "scope overlay",
+                             "gun parts", "gun undersides" };
     char miss[256] = "";
-    for (int i = 0; i < 8; ++i) if (!(got & (1 << i))) { strncat(miss, miss[0] ? ", " : "", sizeof(miss) - strlen(miss) - 1); strncat(miss, names[i], sizeof(miss) - strlen(miss) - 1); }
+    for (int i = 0; i < 9; ++i) if (!(got & (1 << i))) { strncat(miss, miss[0] ? ", " : "", sizeof(miss) - strlen(miss) - 1); strncat(miss, names[i], sizeof(miss) - strlen(miss) - 1); }
     if (got == ART_ALL) Log("Game art: everything read from the game's own files (%lu ms)", GetTickCount() - t0);
     else Log("Game art: read from the game's own files in %lu ms - missing: %s (drawn without)", GetTickCount() - t0, miss);
     MemoryBarrier();

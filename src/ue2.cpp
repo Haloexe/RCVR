@@ -277,8 +277,51 @@ void UE2_TurretWatch(void* pawn)
 }
 unsigned UE2_TurretShots() { return g_tuShots; }
 
+// Explosions (motion.cpp Motion_Explosion: felt in your hands, by how near they are): each actor the game spawns whose
+// class is an explosion's effect - the game's are Emitters named ...Explo... (Explosion_Med, Grenade_ThermDet_Explo_Ground,
+// DeathExplode_BDroid...) or ...Blast... (SonicBlast; not ...Blaster...) - at its place, as its PreBeginPlay comes. Their
+// trails, glows, debris and the far-off copies (..._Dist, ...Distant) aren't. Size from the name: small 1, 2, large 3.
+void Motion_Explosion(const FVector& at, int size);
+static bool IsEmitter(void* obj);                                  // (below: its class is Engine.Emitter's or a subclass)
+static void ExplosionWatch(UObjectPtr self)
+{
+    static void* cls[160]; static signed char kind[160]; static int n = 0; static unsigned gen = 0;
+    if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); n = 0; }      // (classes reloaded at a level change: looked at again)
+    void* c = *(void**)((uint8_t*)self + 0x24);
+    int k = -1;
+    for (int i = 0; i < n; ++i) if (cls[i] == c) { k = kind[i]; break; }
+    if (k < 0) {
+        char cn[96] = "", lc[96] = "";
+        if (!UE2_ClassName(self, cn, sizeof(cn))) return;
+        for (int i = 0; cn[i] && i < 95; ++i) lc[i] = (char)tolower((unsigned char)cn[i]);
+        k = 0;
+        // (an Emitter: not the grenade itself - CTProjExplosive, a projectile - nor an explosive barrel standing there)
+        if ((strstr(lc, "explo") || (strstr(lc, "blast") && !strstr(lc, "blaster"))) && IsEmitter(self)) {
+            k = 2;
+            if (strstr(lc, "lrg") || strstr(lc, "large") || strstr(lc, "bunker") || strstr(lc, "ship") || strstr(lc, "bomb") ||
+                strstr(lc, "fuel") || strstr(lc, "bridge") || strstr(lc, "landingpad") || strstr(lc, "fireball")) k = 3;
+            else if (strstr(lc, "sml") || strstr(lc, "small") || strstr(lc, "spark") || strstr(lc, "holo") || strstr(lc, "spotlight") ||
+                     strstr(lc, "heatlamp") || strstr(lc, "electric") || strstr(lc, "panel")) k = 1;
+            if (strstr(lc, "ribbon") || strstr(lc, "glow") || strstr(lc, "trail") || strstr(lc, "debris") || strstr(lc, "dist")) k = 0;
+            static int logs = 0;
+            if (logs++ < 24) Log("Explosions: %s %s", cn, k ? (k == 3 ? "- a large one, felt in your hands" : k == 1 ? "- a small one, felt in your hands"
+                                                                   : "- felt in your hands") : "- left out (a trail, glow, debris or a far-off one)");
+        }
+        if (n < 160) { cls[n] = c; kind[n] = (signed char)k; ++n; }
+    }
+    if (k <= 0 || g_offLocation < 0 || IsBadReadPtr((uint8_t*)self + g_offLocation, 12)) return;
+    Motion_Explosion(*(const FVector*)((uint8_t*)self + g_offLocation), k);
+}
+
 static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr func, void* parms, void* result)
 {
+    if (g_nmPreBegin >= 0) {                                       // (every event comes through here: the cheap test first)
+        if (func && self && *(int*)((uint8_t*)func + 0x20) == g_nmPreBegin && g_cfg.haptics && g_cfg.hapticExplosions && VR_Ready())
+            ExplosionWatch(self);
+    } else if (pFNameCtor && g_cfg.hapticExplosions && VR_Ready()) {
+        static bool asked = false;                                 // (its name, once the game is up)
+        if (!asked) { asked = true; pFNameCtor(&g_nmPreBegin, nullptr, "PreBeginPlay", 1); }
+    }
     if (g_tuShotPawn && func && self && *(int*)((uint8_t*)func + 0x20) == g_nmPreBegin &&
         !IsBadReadPtr((uint8_t*)self + g_offInstig, 4) && *(void**)((uint8_t*)self + g_offInstig) == g_tuShotPawn) {
         char cn[96] = "";
@@ -3721,6 +3764,16 @@ static bool IsA(void* obj, void* cls)                  // (obj a live object: it
         c = *(void**)((uint8_t*)c + g_offSuper);
     }
     return false;
+}
+// An Emitter (Engine.Emitter or one of its subclasses): the game's explosion effects are (ExplosionWatch).
+static bool IsEmitter(void* obj)
+{
+    static UObjectPtr em = nullptr;
+    if (!obj || !LooksLikeUObject(obj)) return false;
+    if (!em) em = FindClassObj("Emitter");
+    if (!em || !IsClassObj(em)) { em = nullptr; return false; }
+    if (g_offSuper == -2) { UE2_LearnClassClass(obj); LearnSuper(*(void**)((uint8_t*)obj + 0x24)); }
+    return g_offSuper >= 0 && IsA(obj, em);
 }
 struct MouseVar {
     void* cls; int offX, offY; bool isInt, windows;

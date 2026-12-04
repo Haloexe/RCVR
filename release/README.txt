@@ -108,6 +108,10 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
   Controls menu (put zoom on the right mouse button, say), the button follows
   your binding: the left trigger still throws a grenade.
 
+  The controllers vibrate as you fire, jump and land, when your shots hit
+  an enemy (twice for a kill) and when something explodes near you.
+  Footsteps can vibrate too. Each has its own switch in the RCVR menu.
+
   Keyboard: F6 recenter, F10 virtual screen (auto / always / never),
   F11 stereo mode, Scroll Lock head tracking on/off, numpad + RCVR menu,
   - (main keyboard) weapon spawner, F12 move the gun in your hand.

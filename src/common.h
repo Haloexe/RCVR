@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v140"
+#define RCVR_VERSION "v141"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -68,7 +68,12 @@ struct Config {
     float gripRight          = 7.0f;   //   right
     float gripUp             = -10.0f; //   up
     int   calibKey           = VK_F12; // weapon calibration mode
-    bool  haptics            = true;   // controller vibration when firing
+    bool  haptics            = true;   // controller vibration when firing (and all the others: off = none at all)
+    bool  hapticJump         = true;   // ...a kick as you jump, a thud as you land (harder the further you fell)
+    bool  hapticHits         = true;   // ...a tick in the gun hand when your shot hits an enemy, two for a kill
+    bool  hapticExplosions   = true;   // ...explosions near you, harder and longer the nearer
+    bool  hapticFootsteps    = false;  // ...a light tap at each step, alternate hands, harder running
+    float hapticStrength     = 1.0f;   // ...those four's strength (x)
     float moveSpeed          = 1.0f;   // left-stick movement strength multiplier
     bool  crosshair          = true;   // draw a crosshair where the gun points
     bool  hideGameCrosshair  = true;   // hide the game's head-centred crosshair

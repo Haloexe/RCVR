@@ -115,6 +115,13 @@ void LoadConfig(const char* ini)
     c.gripUp             = IniFloat(ini, "GripUp",             c.gripUp);
     c.calibKey           = IniInt  (ini, "CalibrateKey",       c.calibKey);
     c.haptics            = IniBool (ini, "Haptics",            c.haptics);
+    c.hapticJump         = IniBool (ini, "HapticJump",         c.hapticJump);
+    c.hapticHits         = IniBool (ini, "HapticHits",         c.hapticHits);
+    c.hapticExplosions   = IniBool (ini, "HapticExplosions",   c.hapticExplosions);
+    c.hapticFootsteps    = IniBool (ini, "HapticFootsteps",    c.hapticFootsteps);
+    c.hapticStrength     = IniFloat(ini, "HapticStrength",     c.hapticStrength);
+    if (!(c.hapticStrength >= 0.0f)) c.hapticStrength = 1.0f;
+    if (c.hapticStrength > 2.0f) c.hapticStrength = 2.0f;
     c.moveSpeed          = IniFloat(ini, "MoveSpeed",          c.moveSpeed);
     c.crosshair          = IniBool (ini, "Crosshair",          c.crosshair);
     c.hideGameCrosshair  = IniBool (ini, "HideGameCrosshair",  c.hideGameCrosshair);
