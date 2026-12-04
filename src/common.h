@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v144"
+#define RCVR_VERSION "v145"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -109,7 +109,7 @@ struct Config {
     bool  commandoGloves     = true;
     bool  hideFrameFx        = true;   // skip full-screen frame-copy effects (they break in VR: the black square)
     bool  screenTint         = true;   // the game's screen colour (white-outs, tints, black-outs: ColorAdd / ColorMultiply) in the headset
-    bool  gameVisor          = false;  // the game's Visor option kept in VR (its 3D visor, placed between your eyes: it doubles);
+    bool  gameVisor          = false;  // the game's Visor ("Helmet") option kept in VR: its 3D visor, put on each eye (v145);
                                        // off = its HUD drawn flat in the middle of the view, as with the option off
     bool  nightVision        = true;   // the helmet's low-light mode drawn as the game draws it (black and white, grain, visor)
     bool  nightVisionVisor   = true;   // ...framed by the visor's window, as in the game
@@ -272,6 +272,7 @@ void VR_OnViewMatrix(const D3DMATRIX* m);             // every D3DTS_VIEW the ga
 float VR_FovToApply();
 float VR_TargetFov();                                 // the FOV the headset needs (0 = none)                                // >0: FOV the camera hook should set on the game now
 bool VR_GetHeadView(FVector& loc, FRotator& rot);     // head-centre camera of the current frame
+bool VR_GetEyeView(FVector& loc, FRotator& rot);      // ...the camera of the eye being drawn now (the game's 3D visor)
 void VR_NoteGameView();                               // PlayerCalcView ran (gameplay camera exists)
 void VR_NoteMenu();                                   // a focused menu was drawn this frame
 bool VR_InScreenMode();                               // true: show the game on a flat virtual screen

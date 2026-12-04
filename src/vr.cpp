@@ -786,6 +786,15 @@ bool VR_GetHeadView(FVector& loc, FRotator& rot)
     loc = g_headLoc; rot = g_headRot;
     return true;
 }
+// The camera of the eye being drawn now (each eye its own, a little either side of the head's): the game's 3D helmet
+// visor is put on it, so each eye sees the visor and the HUD on it just where the other does - not doubled.
+bool VR_GetEyeView(FVector& loc, FRotator& rot)
+{
+    if (!VR_GetHeadView(loc, rot)) return false;
+    const EyeCam& ec = g_eyeCam[g_eye & 1];
+    if (ec.valid && g_cfg.stereoMode != 0) { loc.X = ec.C[0]; loc.Y = ec.C[1]; loc.Z = ec.C[2]; }
+    return true;
+}
 
 void VR_NoteGameView() { g_lastViewTick = GetTickCount(); }
 void VR_NoteMenu()     { g_lastMenuTick = GetTickCount(); }

@@ -429,12 +429,14 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
     }
     case FN_HUDPRERENDER: {
         // CTHUD.PreRender places the 3D helmet HUD from a *script* call to PlayerCalcView,
-        // which never passes through ProcessEvent, so it follows the body. Snap it to the head.
+        // which never passes through ProcessEvent, so it follows the body. Snap it to the head - with the game's own
+        // helmet visor in VR (GameVisor=1) to the eye being drawn: put at the point between your eyes, a few
+        // centimetres in front of them, each eye saw it well off to its side and the HUD on it doubled.
         Motion_SetHudActor(self);
         if (VR_InScreenMode() || !VR_IsActive()) break;
         if (g_offLocation < 0) { FindHudOffsets(self); if (g_offLocation < 0) break; }
         FVector loc; FRotator rot;
-        if (VR_GetHeadView(loc, rot)) {
+        if (g_cfg.gameVisor ? VR_GetEyeView(loc, rot) : VR_GetHeadView(loc, rot)) {
             *(FVector*) ((uint8_t*)self + g_offLocation) = loc;
             *(FRotator*)((uint8_t*)self + g_offRotation) = rot;
         }
