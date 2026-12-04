@@ -593,7 +593,9 @@ bool VR_Init()
     g_ovl = vr::VROverlay();
     if (g_ovl && g_ovl->CreateOverlay("rcvr.screen", "Republic Commando", &g_ovlHandle) == vr::VROverlayError_None) {
         g_ovl->SetOverlayWidthInMeters(g_ovlHandle, g_cfg.screenWidth);
-        g_ovl->SetOverlayCurvature(g_ovlHandle, 0.1f);
+        // Flat: the laser's dot, the beam's length and the game's mouse all come from where the beam meets the screen;
+        // on a flat screen RCVR's own geometry and SteamVR's agree with what you see (bent, the two disagreed).
+        g_ovl->SetOverlayCurvature(g_ovlHandle, 0.0f);
         // The game's picture has no alpha (its fourth byte is junk). With SteamVR ignoring the alpha, each frame can be
         // copied on the GPU as it is (GPU frame sharing) instead of read back to fix that byte.
         if (g_ovl->SetOverlayFlag(g_ovlHandle, vr::VROverlayFlags_IgnoreTextureAlpha, true) == vr::VROverlayError_None) {
@@ -882,6 +884,25 @@ static void SubmitEye(int eye, ID3D11Texture2D* tex, bool withPose, const vr::Hm
     SubmitEyeWith(eye, tex, withPose, pose, g_remapped[eye & 1], g_bounds[eye]);
 }
 
+// Where RCVR put its overlays (the virtual screen, the RCVR menu), in the seated space the controllers' poses come in:
+// the laser meets them there. (SteamVR's GetOverlayTransformAbsolute may give an overlay back in another space.)
+static struct { vr::VROverlayHandle_t h; vr::HmdMatrix34_t M; } g_placed[4];
+static void RememberPlacement(vr::VROverlayHandle_t h, const vr::HmdMatrix34_t& M)
+{
+    int free = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (g_placed[i].h == h) { g_placed[i].M = M; return; }
+        if (free < 0 && g_placed[i].h == vr::k_ulOverlayHandleInvalid) free = i;
+    }
+    if (free >= 0) { g_placed[free].h = h; g_placed[free].M = M; }
+}
+bool VR_OverlayPlacement(vr::VROverlayHandle_t h, vr::HmdMatrix34_t* M)
+{
+    if (h == vr::k_ulOverlayHandleInvalid) return false;
+    for (int i = 0; i < 4; ++i) if (g_placed[i].h == h) { *M = g_placed[i].M; return true; }
+    return false;
+}
+
 static void PlaceScreen()
 {
     // Put the screen straight ahead of where you are looking (heading only), at eye height,
@@ -905,6 +926,7 @@ static void PlaceScreen()
         { Xz,   0.0f, Zz,   pz + fz * d },
     }};
     g_ovl->SetOverlayTransformAbsolute(g_ovlHandle, vr::TrackingUniverseSeated, &t);
+    RememberPlacement(g_ovlHandle, t);
 }
 
 // ---- for the settings menu (menu.cpp)
@@ -932,6 +954,7 @@ void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop)
         { Xz,   0.0f, Zz,   pz + fz * dist },
     }};
     g_ovl->SetOverlayTransformAbsolute(h, vr::TrackingUniverseSeated, &t);
+    RememberPlacement(h, t);
 }
 
 static void SubmitBlack()

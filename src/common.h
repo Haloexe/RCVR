@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v146"
+#define RCVR_VERSION "v147"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -109,8 +109,9 @@ struct Config {
     bool  commandoGloves     = true;
     bool  hideFrameFx        = true;   // skip full-screen frame-copy effects (they break in VR: the black square)
     bool  screenTint         = true;   // the game's screen colour (white-outs, tints, black-outs: ColorAdd / ColorMultiply) in the headset
-    bool  gameVisor          = false;  // the game's Visor ("Helmet") option kept in VR: its 3D visor, put on each eye (v145);
-                                       // off = its HUD drawn flat in the middle of the view, as with the option off
+    bool  gameVisor          = true;   // the game's Visor ("Helmet") option kept in VR: its 3D visor, put on each eye (v145),
+                                       // at the headset's field (v146); off = its HUD drawn flat in the middle of the view
+                                       // whatever the option says (the default v140-v146)
     bool  nightVision        = true;   // the helmet's low-light mode drawn as the game draws it (black and white, grain, visor)
     bool  nightVisionVisor   = true;   // ...framed by the visor's window, as in the game
     float nightVisionGrain   = 1.0f;   // ...its film grain x the game's

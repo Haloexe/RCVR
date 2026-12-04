@@ -2868,7 +2868,8 @@ static void __fastcall hkDrawHelmet(void* self, void* edx, void* vp, void* ri)
 
 // ---- the game's Visor option (PlayerController.bVisor). With it on, the game draws its HUD into a texture and shows it
 // on a 3D helmet visor a few centimetres in front of the camera - placed for one point between your eyes, so each eye
-// sees it well off to its side: the HUD doubled ("USE BACTA TO HEAL" twice). In VR (GameVisor=0, the default) the option
+// sees it well off to its side: the HUD doubled ("USE BACTA TO HEAL" twice). GameVisor=1 (the default since v147) keeps
+// the option and puts that visor in front of each eye instead (FN_HUDPRERENDER, hkActorScene). With GameVisor=0 the option
 // is set aside while the game draws its view (FPlayerSceneNode::Render, which decides there whether to draw the HUD into
 // that texture) until its helmet is drawn (UHelmet::DrawHelmet, which picks the 3D visor or the plain HUD): the game
 // takes the path it takes with the option off - the HUD drawn flat, which RCVR fits into the middle of the view. It's
@@ -2922,9 +2923,9 @@ static void VisorSetAside(void* viewport)
         *p &= ~g_visorMask;
         g_visorSet[i] = p;
         static bool said = false;
-        if (!said) { said = true; Log("Visor: the game's Visor option is on - in VR its HUD is drawn flat in the middle of your view instead "
-                                      "of on its 3D visor, which is placed for one point between your eyes and doubles up (GameVisor=1 in "
-                                      "rcvr.ini keeps the game's visor); the option itself is left as you set it"); }
+        if (!said) { said = true; Log("Visor: the game's Visor option is on, but \"Game's helmet visor\" is off in the RCVR menu (GameVisor=0) - "
+                                      "its HUD is drawn flat in the middle of your view instead of on its 3D visor; the option itself is "
+                                      "left as you set it"); }
     }
 }
 static void VisorPutBack()

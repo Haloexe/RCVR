@@ -1,8 +1,8 @@
 // RCVR - the laser pointer for menus (the RCVR menu, and the game's own on the virtual screen).
 //
 // A beam from the controller (the hand that last pulled its trigger at a menu; the gun hand to start with) and a dot
-// where it meets the menu. Both are SteamVR overlays of RCVR's own: the beam is held by the controller itself (SteamVR
-// moves it with the controller's newest pose, so it never lags the hand), the dot sits on the menu, facing you.
+// where it meets the menu. Both are SteamVR overlays of RCVR's own, held by the controller itself (SteamVR moves them
+// with the controller's newest pose, so they never lag the hand or part): the dot at the beam's far end, facing you.
 //   - On the RCVR menu: pointing at a row picks it, the trigger works it (toggles, runs, or steps a value with the < >
 //     arrows - hold to keep stepping), and "more above / below" scrolls.
 //   - On the game's menus: the laser is the game's mouse, and the trigger is its left button. Once the dot moves (or
@@ -184,27 +184,81 @@ static void PlaceBeam(const LaserHand& h, float L, bool reaching)
     }
 }
 
-// The dot where the beam meets the menu, just off its face, facing you; a little bigger further away.
-static void PlaceDot(V Pt, V N, float dist)
+// The dot where the beam meets the menu: held by the controller as the beam is - at the beam's far end, just short of
+// the menu's face - and turned to face your eyes; a little bigger further away. It never parts from the beam: SteamVR
+// moves the two together with the controller's newest pose. (It used to sit at the point SteamVR's hit test gave back,
+// on its own: that point can come back in another tracking space than the one the dot was put in, and it lagged the
+// beam a frame or two besides.)
+static void PlaceDot(const LaserHand& h, float dist)
 {
     vr::IVROverlay* ovl = VR_OverlayIface();
     const vr::TrackedDevicePose_t* P = VR_Poses();
-    if (!ovl || !P) return;
-    V eye = col(P[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking, 3);
-    V Z = nrm(eye - Pt);
-    if (len(Z) < 0.5f) Z = N;
-    V X = cross(v3(0, 1, 0), Z);
-    if (len(X) < 1e-3f) X = v3(1, 0, 0);
-    X = nrm(X);
-    V Y = cross(Z, X);
-    vr::HmdMatrix34_t M = Mat(X, Y, Z, Pt + N * 0.004f);
-    ovl->SetOverlayTransformAbsolute(g_dot, vr::TrackingUniverseSeated, &M);
+    if (!ovl || !P || h.dev >= vr::k_unMaxTrackedDeviceCount) return;
+    V O = col(h.local, 3), X = nrm(col(h.local, 2) * -1.0f);
+    V C = O + X * (dist > 0.03f ? dist - 0.005f : dist);
+    const vr::HmdMatrix34_t& D = P[h.dev].mDeviceToAbsoluteTracking;
+    const vr::HmdMatrix34_t& Hm = P[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking;
+    V ht = col(Hm, 3) - col(D, 3);
+    V eye = v3(dot(ht, col(D, 0)), dot(ht, col(D, 1)), dot(ht, col(D, 2)));       // the headset, in the controller's space
+    V up = v3(D.m[1][0], D.m[1][1], D.m[1][2]);                                     // the room's up, in the controller's space
+    V Z = nrm(eye - C);
+    if (len(Z) < 0.5f) Z = X * -1.0f;
+    V Xd = cross(up, Z);
+    if (len(Xd) < 1e-3f) Xd = cross(v3(0, 0, 1), Z);
+    if (len(Xd) < 1e-3f) Xd = cross(v3(1, 0, 0), Z);
+    Xd = nrm(Xd);
+    V Y = cross(Z, Xd);
+    vr::HmdMatrix34_t M = Mat(Xd, Y, Z, C);
+    ovl->SetOverlayTransformTrackedDeviceRelative(g_dot, h.dev, &M);
     ovl->SetOverlayWidthInMeters(g_dot, 0.012f + 0.008f * dist);
 }
 
 // ------------------------------------------------------------------ where the beam meets a menu
-struct Panel { vr::VROverlayHandle_t h; vr::HmdMatrix34_t M; float w, hgt, curv; int texW, texH; int which; };   // (which: LASER_...)
-struct Hit { bool ok; float u, v, dist; V P, N; };
+// p.M: the overlay in the seated space the controllers' poses come in - the beam's own space (GetPanel).
+// p.Msv: SteamVR's own account of it (GetOverlayTransformAbsolute), as it gives it: the space its hit test's point comes
+// back in. That may be another space: RCVR's own hit test on that account as if seated never met the panel (v143-v146:
+// "SteamVR's hit only"), and the dot, put at SteamVR's point as if seated, showed away from the beam.
+struct Panel { vr::VROverlayHandle_t h; vr::HmdMatrix34_t M, Msv; float w, hgt, curv; int texW, texH; int which; };   // (which: LASER_...)
+struct Hit { bool ok; float u, v, dist; };
+bool VR_OverlayPlacement(vr::VROverlayHandle_t h, vr::HmdMatrix34_t* M);
+vr::IVRSystem* VR_System();
+static const char* PanelName(int which) { return which == LASER_MENU ? "RCVR menu" : "virtual screen"; }
+static const char* SpaceName(int org)
+{
+    return org == vr::TrackingUniverseSeated ? "seated" : org == vr::TrackingUniverseStanding ? "standing" :
+           org == vr::TrackingUniverseRawAndUncalibrated ? "raw" : "unknown";
+}
+static vr::HmdMatrix34_t Mul(const vr::HmdMatrix34_t& a, const vr::HmdMatrix34_t& b)
+{
+    vr::HmdMatrix34_t o;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) o.m[r][c] = a.m[r][0] * b.m[0][c] + a.m[r][1] * b.m[1][c] + a.m[r][2] * b.m[2][c];
+        o.m[r][3] = a.m[r][0] * b.m[0][3] + a.m[r][1] * b.m[1][3] + a.m[r][2] * b.m[2][3] + a.m[r][3];
+    }
+    return o;
+}
+static vr::HmdMatrix34_t Inverse(const vr::HmdMatrix34_t& a)               // (a rigid transform's)
+{
+    vr::HmdMatrix34_t o;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) o.m[r][c] = a.m[c][r];
+        o.m[r][3] = -(a.m[0][r] * a.m[0][3] + a.m[1][r] * a.m[1][3] + a.m[2][r] * a.m[2][3]);
+    }
+    return o;
+}
+// A transform SteamVR gives in another tracking space, in the seated one (the controllers'): through the headset's pose
+// in both at the same moment.
+static bool ToSeated(vr::ETrackingUniverseOrigin org, const vr::HmdMatrix34_t& Mx, vr::HmdMatrix34_t& out)
+{
+    vr::IVRSystem* sys = VR_System();
+    if (!sys) return false;
+    vr::TrackedDevicePose_t hs = {}, hx = {};
+    sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseSeated, 0.0f, &hs, 1);
+    sys->GetDeviceToAbsoluteTrackingPose(org, 0.0f, &hx, 1);
+    if (!hs.bPoseIsValid || !hx.bPoseIsValid) return false;
+    out = Mul(Mul(hs.mDeviceToAbsoluteTracking, Inverse(hx.mDeviceToAbsoluteTracking)), Mx);
+    return true;
+}
 
 static bool GetPanel(int target, Panel& p)
 {
@@ -219,37 +273,64 @@ static bool GetPanel(int target, Panel& p)
         p.texW = (int)tw; p.texH = (int)th;                                          //  forced on with F10 - no laser)
     }
     if (p.h == vr::k_ulOverlayHandleInvalid || p.texW < 2 || p.texH < 2) return false;
-    vr::ETrackingUniverseOrigin org;
-    if (ovl->GetOverlayTransformAbsolute(p.h, &org, &p.M) != vr::VROverlayError_None) return false;
+    // The panel in the seated space: SteamVR's account of it, brought into the seated space if it gives it in another;
+    // else where RCVR put it.
+    vr::ETrackingUniverseOrigin org = vr::TrackingUniverseSeated;
+    bool svHas = ovl->GetOverlayTransformAbsolute(p.h, &org, &p.Msv) == vr::VROverlayError_None;
+    vr::HmdMatrix34_t placedM, conv;
+    bool placed = VR_OverlayPlacement(p.h, &placedM);
+    bool converted = svHas && org != vr::TrackingUniverseSeated && ToSeated(org, p.Msv, conv);
+    if (svHas && org == vr::TrackingUniverseSeated) p.M = p.Msv;
+    else if (converted) p.M = conv;
+    else if (placed) p.M = placedM;
+    else if (svHas) p.M = p.Msv;
+    else return false;
+    if (!svHas) p.Msv = p.M;
     if (ovl->GetOverlayWidthInMeters(p.h, &p.w) != vr::VROverlayError_None || p.w <= 0.01f) return false;
     if (ovl->GetOverlayCurvature(p.h, &p.curv) != vr::VROverlayError_None) p.curv = 0.0f;
     p.hgt = p.w * (float)p.texH / (float)p.texW;
+    static bool said[3] = { false, false, false };
+    if (!said[target]) {                                                 // (diagnostics: the accounts of the panel)
+        said[target] = true;
+        V a = placed ? col(placedM, 3) : v3(0, 0, 0), b = col(p.Msv, 3), c = col(p.M, 3);
+        Log("Laser: the %s is %.2f x %.2f m%s; SteamVR gives its place in its %s space%s", PanelName(target), p.w, p.hgt,
+            p.curv > 0.001f ? ", bent" : ", flat", svHas ? SpaceName(org) : "(none)",
+            !svHas ? " - no account of it from SteamVR" : org == vr::TrackingUniverseSeated ? " (the controllers')" :
+            converted ? ", brought into the seated one (the controllers')" : " - it can't be brought into the seated one");
+        if (placed) Log("Laser:   RCVR put it at %.2f, %.2f, %.2f (seated); SteamVR has it at %.2f, %.2f, %.2f (%s); used: %.2f, %.2f, %.2f "
+                        "(seated), %.3f m from where RCVR put it", a.x, a.y, a.z, b.x, b.y, b.z, SpaceName(org), c.x, c.y, c.z, len(c - a));
+    }
     return true;
 }
 
 // RCVR's own geometry: the overlay's quad (its width, its height from its picture), bent round its up axis by its
-// curvature (the fraction of a whole cylinder its width makes; the cylinder's axis on the side it faces).
+// curvature (the fraction of a whole cylinder its width makes; the cylinder's axis on the side it faces). Where it misses,
+// g_ownWhy says why (diagnostics).
+static char g_ownWhy[220];
 static bool OwnHit(const Panel& p, V o, V d, Hit& out)
 {
     V X = col(p.M, 0), Y = col(p.M, 1), Z = col(p.M, 2), T = col(p.M, 3);
     V ol = v3(dot(o - T, X), dot(o - T, Y), dot(o - T, Z)), dl = v3(dot(d, X), dot(d, Y), dot(d, Z));
-    float best = 1e9f, bu = 0, bv = 0; V Pl = v3(0, 0, 0), Nl = v3(0, 0, 1);
+    float best = 1e9f, bu = 0, bv = 0;
+    g_ownWhy[0] = 0;
+    char ray[120];
+    snprintf(ray, sizeof(ray), "the beam from %.2f, %.2f, %.2f along %.2f, %.2f, %.2f in its space", ol.x, ol.y, ol.z, dl.x, dl.y, dl.z);
     if (p.curv < 0.001f) {
-        if (dl.z > -1e-4f) return false;                                   // pointing away from its face
+        if (dl.z > -1e-4f) { snprintf(g_ownWhy, sizeof(g_ownWhy), "pointing away from its face - %s", ray); return false; }
         float t = -ol.z / dl.z;
-        if (t <= 0.0f) return false;
+        if (t <= 0.0f) { snprintf(g_ownWhy, sizeof(g_ownWhy), "it's behind the controller - %s", ray); return false; }
         V q = ol + dl * t;
         float u = 0.5f + q.x / p.w, vv = 0.5f - q.y / p.hgt;
-        if (u < 0 || u > 1 || vv < 0 || vv > 1) return false;
-        best = t; bu = u; bv = vv; Pl = q;
+        if (u < 0 || u > 1 || vv < 0 || vv > 1) { snprintf(g_ownWhy, sizeof(g_ownWhy), "the beam passes it at %.2f, %.2f - %s", u, vv, ray); return false; }
+        best = t; bu = u; bv = vv;
     } else {
         float r = p.w / (6.2831853f * p.curv);
         float a = dl.x * dl.x + dl.z * dl.z;
-        if (a < 1e-8f) return false;
+        if (a < 1e-8f) { snprintf(g_ownWhy, sizeof(g_ownWhy), "pointing straight up or down - %s", ray); return false; }
         float oz = ol.z - r;
         float b = 2.0f * (ol.x * dl.x + oz * dl.z), c = ol.x * ol.x + oz * oz - r * r;
         float disc = b * b - 4.0f * a * c;
-        if (disc < 0.0f) return false;
+        if (disc < 0.0f) { snprintf(g_ownWhy, sizeof(g_ownWhy), "the beam never crosses its cylinder - %s", ray); return false; }
         float sq = sqrtf(disc);
         float ts[2] = { (-b - sq) / (2.0f * a), (-b + sq) / (2.0f * a) };
         for (float t : ts) {
@@ -259,18 +340,20 @@ static bool OwnHit(const Panel& p, V o, V d, Hit& out)
             if (dot(dl, n) >= 0.0f) continue;
             float u = 0.5f + atan2f(q.x, r - q.z) * r / p.w, vv = 0.5f - q.y / p.hgt;
             if (u < 0 || u > 1 || vv < 0 || vv > 1) continue;
-            best = t; bu = u; bv = vv; Pl = q; Nl = n;
+            best = t; bu = u; bv = vv;
         }
-        if (best >= 1e9f) return false;
+        if (best >= 1e9f) { snprintf(g_ownWhy, sizeof(g_ownWhy), "the beam crosses its cylinder off the screen or from behind - %s", ray); return false; }
     }
     out.ok = true; out.u = bu; out.v = bv; out.dist = best;
-    out.P = T + X * Pl.x + Y * Pl.y + Z * Pl.z;
-    out.N = nrm(X * Nl.x + Y * Nl.y + Z * Nl.z);
     return true;
 }
 
-// SteamVR's own hit test where it gives one (it knows exactly how it bends the screen); RCVR's otherwise.
-static int g_hitHow[3] = { 0, 0, 0 };        // per panel: 0 not yet known, 1 SteamVR's, 2 RCVR's own
+// Where the beam meets the panel. RCVR's own geometry first: the panel and the beam in the same (seated) space - exact
+// for a flat panel. SteamVR's hit test where RCVR's misses (an edge), or where the two disagree from the start (then
+// RCVR's account of the panel is somehow wrong: SteamVR's for that panel from then on). Either way the hit is a
+// distance along the beam (the dot's place: PlaceDot) and a spot on the menu's picture (u across, v down).
+static int g_trustSv[3] = { 0, 0, 0 };       // per panel: SteamVR's hit test first (the two disagreed)
+static int g_uRev[3] = { 0, 0, 0 };          // per panel: SteamVR's u counts right to left (1), left to right (-1), not seen yet (0)
 static bool HitPanel(const Panel& p, const LaserHand& h, Hit& out)
 {
     out.ok = false;
@@ -278,51 +361,51 @@ static bool HitPanel(const Panel& p, const LaserHand& h, Hit& out)
     V o = col(h.world, 3), d = nrm(col(h.world, 2) * -1.0f);
     Hit own = {};
     bool ownOk = OwnHit(p, o, d, own);
+    static int cmp[3] = { 0, 0, 0 }, apart[3] = { 0, 0, 0 }, whyLogs[3] = { 0, 0, 0 };
+    const int kCompare = 12;                                             // frames both hits are compared (to decide)
     vr::IVROverlay* ovl = VR_OverlayIface();
     Hit sv = {};
-    bool svOk = false;
-    if (ovl && g_hitHow[p.which] != 2) {
+    bool svOk = false, uSure = false;
+    float gap = -1.0f;
+    if (ovl && (!ownOk || g_trustSv[p.which] || cmp[p.which] < kCompare)) {
         vr::VROverlayIntersectionParams_t ip;
         ip.vSource.v[0] = o.x; ip.vSource.v[1] = o.y; ip.vSource.v[2] = o.z;
         ip.vDirection.v[0] = d.x; ip.vDirection.v[1] = d.y; ip.vDirection.v[2] = d.z;
         ip.eOrigin = vr::TrackingUniverseSeated;
         vr::VROverlayIntersectionResults_t r = {};
-        if (ovl->ComputeOverlayIntersection(p.h, &ip, &r)) {
+        if (ovl->ComputeOverlayIntersection(p.h, &ip, &r) && r.fDistance > 0.0f) {
             V P = v3(r.vPoint.v[0], r.vPoint.v[1], r.vPoint.v[2]);
-            V X = col(p.M, 0), Y = col(p.M, 1), T = col(p.M, 3);
+            gap = len(P - (o + d * r.fDistance));                            // its point against the beam's, that far along
+            V X = col(p.Msv, 0), Y = col(p.Msv, 1), T = col(p.Msv, 3);       // (its point: on its own account of the panel)
             float xl = dot(P - T, X), yl = dot(P - T, Y);
             float u = r.vUVs.v[0];
-            if ((u - 0.5f) * xl < 0.0f && fabsf(xl) > 0.05f * p.w) u = 1.0f - u;   // (whichever way it counts across)
+            uSure = fabsf(xl) > 0.05f * p.w;                                  // (whichever way it counts across: seen
+            if (uSure) g_uRev[p.which] = (u - 0.5f) * xl < 0.0f ? 1 : -1;      //  away from the middle, kept)
+            if (g_uRev[p.which] == 1) u = 1.0f - u;
             float vv = 0.5f - yl / p.hgt;                                             // (and down: from the point itself)
-            if (u >= 0 && u <= 1 && vv >= 0 && vv <= 1 && r.fDistance > 0.0f) {
-                svOk = true;
-                sv.ok = true; sv.u = u; sv.v = vv; sv.dist = r.fDistance; sv.P = P;
-                V N = v3(r.vNormal.v[0], r.vNormal.v[1], r.vNormal.v[2]);
-                sv.N = len(N) > 0.5f ? nrm(N) : col(p.M, 2);
-                if (dot(sv.N, d) > 0.0f) sv.N = sv.N * -1.0f;
-            }
-        }
-        static int cmp[3] = { 0, 0, 0 };
-        if ((svOk || ownOk) && cmp[p.which] < 3) {
-            ++cmp[p.which];
-            if (svOk && ownOk)
-                Log("Laser: on the %s - SteamVR's hit %.3f, %.3f, RCVR's own %.3f, %.3f (%.2f m away)",
-                    p.which == LASER_MENU ? "RCVR menu" : "virtual screen", sv.u, sv.v, own.u, own.v, sv.dist);
-            else Log("Laser: on the %s - %s hit only (%.3f, %.3f)", p.which == LASER_MENU ? "RCVR menu" : "virtual screen",
-                     svOk ? "SteamVR's" : "RCVR's own", svOk ? sv.u : own.u, svOk ? sv.v : own.v);
-        }
-        if (g_hitHow[p.which] == 0 && (svOk || ownOk)) {
-            static int miss[3] = { 0, 0, 0 };
-            if (svOk) g_hitHow[p.which] = 1;
-            else if (++miss[p.which] >= 30) {                                // SteamVR never finds it: RCVR's own from now on
-                g_hitHow[p.which] = 2;
-                Log("Laser: SteamVR gives no hit test on the %s - RCVR's own geometry from now on",
-                    p.which == LASER_MENU ? "RCVR menu" : "virtual screen");
-            }
+            if (u >= 0 && u <= 1 && vv >= 0 && vv <= 1) { svOk = true; sv.ok = true; sv.u = u; sv.v = vv; sv.dist = r.fDistance; }
         }
     }
-    if (svOk) { out = sv; return true; }
+    if (ownOk && svOk && !g_trustSv[p.which] && cmp[p.which] < kCompare) {
+        ++cmp[p.which];
+        bool agree = (!uSure || fabsf(own.u - sv.u) < 0.03f) && fabsf(own.v - sv.v) < 0.03f && fabsf(own.dist - sv.dist) < 0.05f;
+        if (!agree) ++apart[p.which];
+        if (cmp[p.which] <= 3)
+            Log("Laser: on the %s - RCVR's own hit %.3f, %.3f, %.2f m away; SteamVR's %.3f, %.3f, %.2f m (its point %.2f m off the beam)",
+                PanelName(p.which), own.u, own.v, own.dist, sv.u, sv.v, sv.dist, gap);
+        if (cmp[p.which] == kCompare && apart[p.which] * 2 > kCompare) {
+            g_trustSv[p.which] = 1;
+            Log("Laser: RCVR's own geometry and SteamVR's disagree on the %s (%d of %d frames) - SteamVR's hit test from now on",
+                PanelName(p.which), apart[p.which], kCompare);
+        }
+    } else if (!ownOk && svOk && whyLogs[p.which] < 3) {
+        ++whyLogs[p.which];
+        Log("Laser: on the %s - SteamVR's hit only (%.3f, %.3f, %.2f m away; its point %.2f m off the beam): RCVR's own missed, %s",
+            PanelName(p.which), sv.u, sv.v, sv.dist, gap, g_ownWhy);
+    }
+    if (g_trustSv[p.which] && svOk) { out = sv; return true; }
     if (ownOk) { out = own; return true; }
+    if (svOk) { out = sv; return true; }
     return false;
 }
 
@@ -497,7 +580,7 @@ int Laser_Frame(int target, const LaserHand hands[2], int dominant)
     bool on = HitPanel(p, h, hit);
     PlaceBeam(h, on ? hit.dist - kBeamStart : kMissLen, on);
     ShowBeam(true);
-    if (on) { PlaceDot(hit.P, hit.N, hit.dist); ShowDot(true); } else ShowDot(false);
+    if (on) { PlaceDot(h, hit.dist); ShowDot(true); } else ShowDot(false);
     double now = GetTickCount() / 1000.0;
     if (target == LASER_MENU) {
         int r = Menu_Laser(on, hit.u * p.texW, hit.v * p.texH, on && h.pressed, h.down);
