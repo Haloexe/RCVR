@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v141"
+#define RCVR_VERSION "v142"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);

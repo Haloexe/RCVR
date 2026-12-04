@@ -309,6 +309,9 @@ void LoadConfig(const char* ini)
         c.enabled, c.stereoMode, c.positionalTracking, c.useGamePitch, c.invertRoll, c.worldScale, c.ipdScale, c.viewTrim, c.gameFov, c.forceFov);
     Log("Config: MultiThreaded=%d GpuFrameSharing=%d%s LockToRefresh=%d ScreenPace=%d RenderScale=%.2f ExactProjection=%d", c.multiThread, c.gpuShare,
         c.gpuShareWait ? " (with CPU waits)" : "", c.lockToRefresh, c.screenPace, c.renderScale, c.exactProjection);
+    if (fabsf(c.worldScale - 95.0f) > 1.0f)
+        Log("Config: WARNING - Head & hand scale (WorldScale) is %.1f, not 95: your hands and the guns won't line up with your aim "
+            "(\"Restore recommended view settings\" in the RCVR menu puts it back)", c.worldScale);
     if (c.weaponMenuKey == VK_OEM_MINUS) {      // the game binds - to ShrinkHUD out of the box: it would shrink the HUD too
         char userIni[MAX_PATH]; snprintf(userIni, sizeof(userIni), "%s", ini);
         char* sl = strrchr(userIni, '\\'); if (sl) sl[1] = 0;

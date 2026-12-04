@@ -191,6 +191,10 @@ the build. Please include that file with any report.
   "Perf:" lines every 5 seconds show the frame rate and what took the time.
 - The world feels too big or too small: RCVR menu > VIEW > "Restore
   recommended view settings".
+- Your aim or hands don't line up with the guns: keep "Head & hand scale"
+  (VIEW; "Eye alignment" before v142) at 95. "Restore recommended view
+  settings" puts it back. Lowering it doesn't fix a doubled HUD: v140 and
+  later draw the HUD flat in VR even with the game's Helmet option on.
 - A gun sits wrong in your hand: press F12, move it with the sticks, and
   press F12 again to save it for that gun.
 - The game's arrow doesn't follow the laser: move the dot a little (after
