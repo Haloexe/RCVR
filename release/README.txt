@@ -203,9 +203,11 @@ the build. Please include that file with any report.
   puts it back. Lowering it doesn't fix a doubled HUD. Since v143 your
   shots and crosshair stay on the gun's barrel at any setting.
 - The game's Helmet option works in VR (since v147): on, the HUD is on the
-  helmet's 3D visor; off, the plain HUD. If the visor looks doubled or the
-  wrong size, turn off "Game's helmet visor" in the RCVR menu (VIEW): the
-  HUD is then drawn flat in the middle of your view, whatever the option.
+  helmet's 3D visor; off, the plain HUD. "HUD size" and "HUD height" (VIEW)
+  size and raise the visor too (since v148; 84 is its own size). If the
+  visor looks doubled, turn off "Game's helmet visor" in the RCVR menu
+  (VIEW): the HUD is then drawn flat in the middle of your view, whatever
+  the option.
 - A gun sits wrong in your hand: press F12, move it with the sticks, and
   press F12 again to save it for that gun.
 - The game's arrow doesn't follow the laser: move the dot a little (after

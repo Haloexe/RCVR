@@ -2946,9 +2946,12 @@ static void __fastcall hkPlayerScene(void* self, void* edx, void* ri)
 
 // ---- the game's 3D helmet visor's own view. UHelmet::DrawHelmet draws the visor (the HUD actor, its HUD on it) through
 // an FActorSceneNode of its own: the camera from PlayerCalcView (in VR the eye's), and a field of view of its own - the
-// game's, for a 4:3 screen. The headset shows every picture the game draws as if at the normal view's field (124 degrees
-// or so): drawn at its own narrower one the visor came out twice its size, its HUD pushed out to the edges of your view.
-// Drawn at the normal view's field it shows at its own size, as the world round it does.
+// game's, for a 4:3 screen (84 degrees: its HUD spread across it). The headset shows every picture the game draws as if
+// at the normal view's field (124 degrees or so): drawn at its own narrower one the visor came out twice its size, its
+// HUD pushed out to the edges of your view. Drawn at the normal view's field it shows at its own size, as the world round
+// it does. "HUD size" and "HUD height" size and raise it as they do the flat HUD: drawn at a wider field the visor shows
+// smaller, at a narrower one bigger - its HUD spread over HUD size degrees - and seen by a camera turned down by as much
+// it shows higher. (The HUD on it is left as the game lays it out: the visor and its HUD move as one.)
 typedef void* (__fastcall* ActorScene_t)(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
                                          const FVector* loc, const FRotator* rot, float fov, int flag);
 static ActorScene_t oActorScene = nullptr;
@@ -2956,11 +2959,45 @@ float VR_NormalFov();
 static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
                                      const FVector* loc, const FRotator* rot, float fov, int flag)
 {
+    FRotator turned;
     if (g_visorPass && actor && actor == g_visorHud && g_cfg.gameVisor && VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass()) {
-        float f = VR_NormalFov();
-        if (f > 30.0f && f < 170.0f) {
+        const float kD2R = 3.14159265f / 180.0f;
+        float n = VR_NormalFov();
+        if (n > 30.0f && n < 170.0f && fov > 10.0f && fov < 170.0f) {
+            // its size: s times its own (its HUD over HUD size degrees, against the game's own field's)
+            float s = 1.0f, want = g_cfg.hudFov;                       // (HUD size 0: as the game lays it out - its own size)
+            if (want > 1.0f) {
+                if (want < 20.0f) want = 20.0f;
+                if (want > 150.0f) want = 150.0f;
+                s = tanf(want * 0.5f * kD2R) / tanf(fov * 0.5f * kD2R);
+            }
+            float f = 2.0f * atanf(tanf(n * 0.5f * kD2R) / s) / kD2R;
+            if (f < 20.0f) f = 20.0f;
+            if (f > 175.0f) f = 175.0f;
+            s = tanf(n * 0.5f * kD2R) / tanf(f * 0.5f * kD2R);            // (as drawn, after the limits)
+            // its height: the camera turned down about its own right axis, by what shows as HUD height at that size
+            float up = 0.0f;
+            if (rot && want > 1.0f && fabsf(g_cfg.hudUp) > 0.05f) {
+                float a = atanf(tanf(g_cfg.hudUp * kD2R) / s), c = cosf(a), sn = sinf(a);
+                Axes ax = RotAxes(*rot), t;
+                t.X = bsub(bmul(ax.X, c), bmul(ax.Z, sn));                 // (looking down by a: the visor shows higher)
+                t.Y = ax.Y;
+                t.Z = badd(bmul(ax.Z, c), bmul(ax.X, sn));
+                turned = AxesRotAny(t);
+                rot = &turned;
+                up = g_cfg.hudUp;
+            }
+            static float lastF = -1.0f, lastUp = 1e9f;
             static int logs = 0;
-            if (logs++ < 2) Log("Visor: the game's 3D visor drawn at the headset view's %.1f degrees (the game's own: %.1f) - at its own size", f, fov);
+            if ((fabsf(f - lastF) > 0.05f || fabsf(up - lastUp) > 0.05f) && logs < 24) {
+                ++logs; lastF = f; lastUp = up;
+                if (want > 1.0f)
+                    Log("Visor: the game's 3D visor drawn at %.1f degrees - its HUD spread over %.0f degrees (HUD size; %.2f of its own size, "
+                        "which the headset view's %.1f gives - the game's own field %.1f), raised %+.0f degrees (HUD height)",
+                        f, want, s, n, fov, up);
+                else Log("Visor: the game's 3D visor drawn at the headset view's %.1f degrees (the game's own: %.1f) - at its own size "
+                         "(HUD size 0)", f, fov);
+            }
             fov = f;
         }
     }

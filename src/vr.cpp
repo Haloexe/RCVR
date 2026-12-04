@@ -108,6 +108,7 @@ static int   g_viewN[2];
 static float g_viewCam[2][16][3];
 static bool  g_viewIdentity = false;
 static float g_sepSum = 0; static int g_sepN = 0;
+static int   g_sepOdd = 0; static float g_sepOddFar = 0;   // frames with a camera in one eye's pass only (see VR_DualEnd)
 
 static vr::TrackedDevicePose_t g_allPoses[vr::k_unMaxTrackedDeviceCount];   // render poses from WaitGetPoses
 
@@ -886,20 +887,21 @@ static void SubmitEye(int eye, ID3D11Texture2D* tex, bool withPose, const vr::Hm
 
 // Where RCVR put its overlays (the virtual screen, the RCVR menu), in the seated space the controllers' poses come in:
 // the laser meets them there. (SteamVR's GetOverlayTransformAbsolute may give an overlay back in another space.)
-static struct { vr::VROverlayHandle_t h; vr::HmdMatrix34_t M; } g_placed[4];
+static struct { vr::VROverlayHandle_t h; vr::HmdMatrix34_t M; DWORD at; } g_placed[4];
 static void RememberPlacement(vr::VROverlayHandle_t h, const vr::HmdMatrix34_t& M)
 {
     int free = -1;
     for (int i = 0; i < 4; ++i) {
-        if (g_placed[i].h == h) { g_placed[i].M = M; return; }
+        if (g_placed[i].h == h) { g_placed[i].M = M; g_placed[i].at = GetTickCount(); return; }
         if (free < 0 && g_placed[i].h == vr::k_ulOverlayHandleInvalid) free = i;
     }
-    if (free >= 0) { g_placed[free].h = h; g_placed[free].M = M; }
+    if (free >= 0) { g_placed[free].h = h; g_placed[free].M = M; g_placed[free].at = GetTickCount(); }
 }
-bool VR_OverlayPlacement(vr::VROverlayHandle_t h, vr::HmdMatrix34_t* M)
+bool VR_OverlayPlacement(vr::VROverlayHandle_t h, vr::HmdMatrix34_t* M, unsigned* agoMs)
 {
     if (h == vr::k_ulOverlayHandleInvalid) return false;
-    for (int i = 0; i < 4; ++i) if (g_placed[i].h == h) { *M = g_placed[i].M; return true; }
+    for (int i = 0; i < 4; ++i)
+        if (g_placed[i].h == h) { *M = g_placed[i].M; if (agoMs) *agoMs = GetTickCount() - g_placed[i].at; return true; }
     return false;
 }
 
@@ -1148,11 +1150,15 @@ static void Stats(bool screen)
             }
         }
         int poses = g_posesFromVR + g_posesOwn;
-        if (g_sepN || poses)
-            Log("Check: eye separation as rendered %.2f units (wanted %.2f)%s; head poses from SteamVR prediction %d%%",
+        if (g_sepN || poses) {
+            char odd[160] = "";
+            if (g_sepOdd) snprintf(odd, sizeof(odd), " (%d frame%s drew a picture in one eye's pass only, up to %.0f units from the other eye's "
+                                   "cameras - a texture the game renders now and then, not counted)", g_sepOdd, g_sepOdd == 1 ? "" : "s", g_sepOddFar);
+            Log("Check: eye separation as rendered %.2f units (wanted %.2f)%s%s; head poses from SteamVR prediction %d%%",
                 g_sepN ? g_sepSum / g_sepN : 0.0f, g_ipd * g_cfg.ipdScale * g_cfg.worldScale,
-                g_viewIdentity ? " [view matrix is identity - check not possible]" : (g_sepN ? "" : " [no data]"),
+                g_viewIdentity ? " [view matrix is identity - check not possible]" : (g_sepN ? "" : " [no data]"), odd,
                 poses ? 100 * g_posesFromVR / poses : 0);
+        }
         { extern void RCVR_RHWStats(int&, int&); int up, vb; RCVR_RHWStats(up, vb);
           static int logged = 0;
           if ((up || vb) && logged < 2) { ++logged; Log("Screen-space (HUD) draws remapped per eye: %d, could not be remapped: %d", up, vb); } }
@@ -1164,7 +1170,7 @@ static void Stats(bool screen)
                 g_vsReal ? " - the game uses vertex shaders; if some objects look misplaced, set ExactProjection=0" : "");
         }
         g_vsReal = g_vsFvf = 0;
-        g_sepSum = 0; g_sepN = 0; g_posesFromVR = g_posesOwn = 0;
+        g_sepSum = 0; g_sepN = 0; g_sepOdd = 0; g_sepOddFar = 0; g_posesFromVR = g_posesOwn = 0;
         g_statStart = now; g_statFrames = g_statSubmits = 0; g_copyMs = g_waitMs = 0;
     }
 }
@@ -2073,7 +2079,9 @@ void VR_DualEnd()
     if (g_viewSeen[0] && g_viewSeen[1] && !g_viewIdentity) {
         // Each camera paired with the nearest camera of the other eye (the eyes can set a different number of
         // views - extra overlay draws), then the largest of those: the skybox camera never moves, the world one does.
-        float best = 0;
+        // A camera with none of the other eye's within a metre or so is a picture drawn in one eye's pass only (a texture
+        // the game renders now and then - a shadow, a monitor): counted apart, not as the eyes' separation.
+        float best = 0, odd = 0;
         for (int k = 0; k < g_viewN[0]; ++k) {
             float nearest = 1e30f;
             for (int j = 0; j < g_viewN[1]; ++j) {
@@ -2081,9 +2089,12 @@ void VR_DualEnd()
                 float sep = sqrtf(dx * dx + dy * dy + dz * dz);
                 if (sep < nearest) nearest = sep;
             }
-            if (nearest < 1e29f && nearest > best) best = nearest;
+            if (nearest >= 1e29f) continue;
+            if (nearest > 100.0f) { if (nearest > odd) odd = nearest; }
+            else if (nearest > best) best = nearest;
         }
         g_sepSum += best; ++g_sepN;
+        if (odd > 0.0f) { ++g_sepOdd; if (odd > g_sepOddFar) g_sepOddFar = odd; }
     }
     ++g_dualFramesInWindow;
     HideScreen();

@@ -164,7 +164,7 @@ static void Rl_GameTick();                          // the rocket launcher: its 
 static void RlShellsHide();                         // ...those shells hidden (also every frame)
 static void BcCharge_Input(bool fireHeld);          // ...its charge felt in the gun hand, its first-person glow hidden
 static void* PawnWeapon();
-static void HapticPulse(vr::IVRSystem* sys, vr::TrackedDeviceIndex_t idx, unsigned short us);   // (timed for the hitch log)
+static void HapticPulse(vr::IVRSystem* sys, vr::TrackedDeviceIndex_t idx, unsigned short us);   // (sent from a thread of its own)
 static void Reload_Reset();                         // new level
 static bool Reload_Manages();                       // the gun in your hand takes physical power cells
 static bool Reload_CanFire();
@@ -370,6 +370,7 @@ static void QueueInput(const INPUT& in)
     }
     if (!queued) { INPUT c = in; SendInput(1, &c, sizeof(c)); }   // (no thread, or 255 keys waiting: the old way)
 }
+static void Motion_HapticStats();         // (below, with the vibration's thread)
 // The game thread, every 5 s or so: what the key thread saw (the slowest hand-over), logged when it was slow.
 void Motion_InputStats()
 {
@@ -380,6 +381,7 @@ void Motion_InputStats()
         Log("Input: the slowest of %ld keys / clicks took %.0f ms to go through Windows (another program's keyboard or mouse "
             "hook) - on the keys' own thread, so the game didn't wait for it", (long)n, us / 1000.0);
     }
+    Motion_HapticStats();
 }
 static void SendRaw(int key, bool down)
 {
@@ -813,13 +815,72 @@ static MeleeWatch g_mw = {};                // the last strike's swing and its s
 static double g_knifeT0 = -10.0;           // wrist knife animation start
 static int    g_knifeHand = 0;
 static int    g_offMeleeRange = -2;
-// A haptic pulse (SteamVR's vibration), timed for the hitch log.
+// A haptic pulse (SteamVR's vibration), on a thread of its own: now and then SteamVR's TriggerHapticPulse took 20 ms to
+// come back (a hitch: two or three frames lost at 120 Hz). The game thread leaves each controller's latest pulse in a
+// slot and wakes the thread, which hands it to SteamVR; the game's frame never waits. The slowest is logged
+// (Motion_InputStats). Without the thread, from the game's thread as before (timed for the hitch log).
+static HANDLE g_hapThread = nullptr, g_hapWake = nullptr;
+static CRITICAL_SECTION g_hapCs;
+struct HapSlot { bool pending; vr::TrackedDeviceIndex_t idx; unsigned short us; };
+static HapSlot g_hapSlot[4];                   // (by the controller's device index, 4 at a time: the two hands' in use)
+static volatile LONG g_hapSlowUs = 0, g_hapSent = 0;
+static bool g_hapFailed = false;
+static DWORD WINAPI HapticMain(void*)
+{
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    for (;;) {
+        WaitForSingleObject(g_hapWake, INFINITE);
+        for (int i = 0; i < 4; ++i) {
+            EnterCriticalSection(&g_hapCs);
+            HapSlot s = g_hapSlot[i];
+            g_hapSlot[i].pending = false;
+            LeaveCriticalSection(&g_hapCs);
+            if (!s.pending) continue;
+            vr::IVRSystem* sys = VR_System();
+            if (!sys) continue;
+            LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
+            sys->TriggerHapticPulse(s.idx, 0, s.us);
+            QueryPerformanceCounter(&b);
+            LONG took = (LONG)((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart);
+            if (took > g_hapSlowUs) InterlockedExchange(&g_hapSlowUs, took);
+            InterlockedIncrement(&g_hapSent);
+        }
+    }
+}
 static void HapticPulse(vr::IVRSystem* sys, vr::TrackedDeviceIndex_t idx, unsigned short us)
 {
     if (!sys) return;
+    if (!g_hapThread && !g_hapFailed) {
+        InitializeCriticalSection(&g_hapCs);
+        g_hapWake = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+        if (g_hapWake) g_hapThread = CreateThread(nullptr, 0, HapticMain, nullptr, 0, nullptr);
+        if (!g_hapThread) { g_hapFailed = true; Log("Vibration: no thread of its own - sent from the game's thread"); }
+        else { SetThreadPriority(g_hapThread, THREAD_PRIORITY_ABOVE_NORMAL); Log("Vibration: sent to SteamVR from a thread of its own"); }
+    }
+    if (g_hapThread) {
+        bool put = false;
+        EnterCriticalSection(&g_hapCs);
+        int at = -1;
+        for (int i = 0; i < 4; ++i) if (g_hapSlot[i].idx == idx && (g_hapSlot[i].pending || g_hapSlot[i].us)) { at = i; break; }
+        if (at < 0) for (int i = 0; i < 4; ++i) if (!g_hapSlot[i].pending) { at = i; break; }
+        if (at >= 0) { g_hapSlot[at].pending = true; g_hapSlot[at].idx = idx; g_hapSlot[at].us = us; put = true; }
+        LeaveCriticalSection(&g_hapCs);
+        if (put) { SetEvent(g_hapWake); return; }
+    }
     double t0 = NowSec();
     sys->TriggerHapticPulse(idx, 0, us);
     VR_FrameTime(FT_HAPTIC, (NowSec() - t0) * 1000.0);
+}
+// The game thread, every 5 s or so (Motion_InputStats): the slowest pulse the vibration's thread sent, logged when slow.
+static void Motion_HapticStats()
+{
+    LONG us = InterlockedExchange(&g_hapSlowUs, 0), n = InterlockedExchange(&g_hapSent, 0);
+    static int logs = 0;
+    if (n && us > 8000 && logs < 12) {
+        ++logs;
+        Log("Vibration: the slowest of %ld pulses took %.0f ms in SteamVR - on the vibration's own thread, so the game didn't wait "
+            "for it", (long)n, us / 1000.0);
+    }
 }
 // haptic envelopes: a short hard kick, optionally followed by an impact thud
 static double g_buzzUntil[2], g_buzz2At[2], g_buzz2Len[2];

@@ -218,9 +218,10 @@ static void PlaceDot(const LaserHand& h, float dist)
 // p.Msv: SteamVR's own account of it (GetOverlayTransformAbsolute), as it gives it: the space its hit test's point comes
 // back in. That may be another space: RCVR's own hit test on that account as if seated never met the panel (v143-v146:
 // "SteamVR's hit only"), and the dot, put at SteamVR's point as if seated, showed away from the beam.
-struct Panel { vr::VROverlayHandle_t h; vr::HmdMatrix34_t M, Msv; float w, hgt, curv; int texW, texH; int which; };   // (which: LASER_...)
+struct Panel { vr::VROverlayHandle_t h; vr::HmdMatrix34_t M, Msv; float w, hgt, curv; int texW, texH; int which; bool fresh; };
+                                             // (which: LASER_...; fresh: put there a moment ago - see HitPanel)
 struct Hit { bool ok; float u, v, dist; };
-bool VR_OverlayPlacement(vr::VROverlayHandle_t h, vr::HmdMatrix34_t* M);
+bool VR_OverlayPlacement(vr::VROverlayHandle_t h, vr::HmdMatrix34_t* M, unsigned* agoMs);
 vr::IVRSystem* VR_System();
 static const char* PanelName(int which) { return which == LASER_MENU ? "RCVR menu" : "virtual screen"; }
 static const char* SpaceName(int org)
@@ -274,13 +275,16 @@ static bool GetPanel(int target, Panel& p)
     }
     if (p.h == vr::k_ulOverlayHandleInvalid || p.texW < 2 || p.texH < 2) return false;
     // The panel in the seated space: SteamVR's account of it, brought into the seated space if it gives it in another;
-    // else where RCVR put it.
+    // else where RCVR put it - and that too for a moment after RCVR puts it somewhere (SteamVR may lag a frame).
     vr::ETrackingUniverseOrigin org = vr::TrackingUniverseSeated;
     bool svHas = ovl->GetOverlayTransformAbsolute(p.h, &org, &p.Msv) == vr::VROverlayError_None;
     vr::HmdMatrix34_t placedM, conv;
-    bool placed = VR_OverlayPlacement(p.h, &placedM);
+    unsigned ago = 0xFFFFFFFFu;
+    bool placed = VR_OverlayPlacement(p.h, &placedM, &ago);
+    p.fresh = placed && ago < 150;
     bool converted = svHas && org != vr::TrackingUniverseSeated && ToSeated(org, p.Msv, conv);
-    if (svHas && org == vr::TrackingUniverseSeated) p.M = p.Msv;
+    if (p.fresh) p.M = placedM;                                          // (just put there: RCVR's own record is the newest)
+    else if (svHas && org == vr::TrackingUniverseSeated) p.M = p.Msv;
     else if (converted) p.M = conv;
     else if (placed) p.M = placedM;
     else if (svHas) p.M = p.Msv;
@@ -367,7 +371,8 @@ static bool HitPanel(const Panel& p, const LaserHand& h, Hit& out)
     Hit sv = {};
     bool svOk = false, uSure = false;
     float gap = -1.0f;
-    if (ovl && (!ownOk || g_trustSv[p.which] || cmp[p.which] < kCompare)) {
+    // (a panel put somewhere else a moment ago: SteamVR's hit test may still have it where it was - RCVR's own alone)
+    if (ovl && !p.fresh && (!ownOk || g_trustSv[p.which] || cmp[p.which] < kCompare)) {
         vr::VROverlayIntersectionParams_t ip;
         ip.vSource.v[0] = o.x; ip.vSource.v[1] = o.y; ip.vSource.v[2] = o.z;
         ip.vDirection.v[0] = d.x; ip.vDirection.v[1] = d.y; ip.vDirection.v[2] = d.z;
