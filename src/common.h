@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v138"
+#define RCVR_VERSION "v139"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -27,6 +27,7 @@ struct Config {
     float ipdScale           = 1.0f;   // multiplier on the headset IPD (stereo strength)
     bool  exactProjection    = false;   // render each eye with the headset's exact frustum, filling the whole image (ignores ViewTrim)
     float viewTrim           = 1.0f;   // image magnification in the headset: >1 zoom in, <1 zoom out (Home/End adjust live)
+    float renderScale        = 1.0f;   // "Headset resolution": the game draws each eye this many times its back buffer's size (1-3)
     float gameFov            = 0.0f;   // 0 = auto-detect from the game's projection matrix; otherwise horizontal FOV in degrees
     float forceFov           = -1.0f;  // <0 = automatic (widen the game FOV to cover the headset), 0 = leave alone, >0 = this horizontal FOV
     // Keys avoid the game's own bindings (F8 = spectator, F9 = quickload, PgUp/PgDn = turn, Home/End = center view).

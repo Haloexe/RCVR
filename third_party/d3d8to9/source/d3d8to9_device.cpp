@@ -115,6 +115,18 @@ ULONG STDMETHODCALLTYPE Direct3DDevice8::Release()
 
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::TestCooperativeLevel()
 {
+	// RCVR: a new Headset resolution (rcvr_ex.h) - the game is told its device needs resetting, and resets it its own way
+	// (as for a lost device), until it has - for 2 s at most
+	if (g_rcvrVbb.wantReset != 0)
+	{
+		const DWORD Now = GetTickCount();
+		if (g_rcvrVbb.wantResetAt == 0)
+			g_rcvrVbb.wantResetAt = Now | 1;
+		if (Now - g_rcvrVbb.wantResetAt < 2000)
+			return D3DERR_DEVICENOTRESET;
+		g_rcvrVbb.wantReset = 0;
+		g_rcvrVbb.wantResetAt = 0;
+	}
 	if (RcvrEx && RcvrDeviceEx != nullptr)
 	{
 		// RCVR: a 9Ex device's TestCooperativeLevel always says S_OK - its state comes from CheckDeviceState. A hung or
@@ -683,6 +695,21 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CopyRects(IDirect3DSurface8 *pSourceS
 	if (SourceDesc.Format != DestinationDesc.Format)
 		return D3DERR_INVALIDCALL;
 
+	// RCVR: out of the Headset resolution picture (rcvr_ex.h) - the game's rects are in its back buffer's pixels: the part
+	// of the picture they cover, shrunk to them
+	const bool SourceVbb = Source9 == g_rcvrVbb.bb && g_rcvrVbb.bb != nullptr;
+	const bool DestinationVbb = Destination9 == g_rcvrVbb.bb && g_rcvrVbb.bb != nullptr;
+	if (SourceVbb)
+	{
+		SourceDesc.Width = g_rcvrVbb.gw;
+		SourceDesc.Height = g_rcvrVbb.gh;
+	}
+	if (DestinationVbb)
+	{
+		DestinationDesc.Width = g_rcvrVbb.gw;
+		DestinationDesc.Height = g_rcvrVbb.gh;
+	}
+
 	if (GetDepthStencilBitCount(SourceDesc.Format) != 0)
 		return D3DERR_INVALIDCALL;
 
@@ -719,7 +746,15 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CopyRects(IDirect3DSurface8 *pSourceS
 			DestinationRect = SourceRect;
 		}
 
-		if (DestinationTwin != nullptr)
+		if ((SourceVbb || DestinationVbb) && DestinationTwin == nullptr && DestinationDesc.Pool == D3DPOOL_DEFAULT && SourceDesc.Pool == D3DPOOL_DEFAULT)
+		{
+			const RECT Source = SourceVbb ? RcvrVbbScaleRect(SourceRect) : SourceRect;
+			const RECT Destination = DestinationVbb ? RcvrVbbScaleRect(DestinationRect) : DestinationRect;
+			hr = ProxyInterface->StretchRect(Source9, &Source, Destination9, &Destination, D3DTEXF_LINEAR);
+			if (FAILED(hr))
+				hr = ProxyInterface->StretchRect(Source9, &Source, Destination9, &Destination, D3DTEXF_NONE);
+		}
+		else if (DestinationTwin != nullptr)
 		{
 			// into the twin, then up to the GPU copy
 			hr = D3DERR_INVALIDCALL;
@@ -756,6 +791,8 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CopyRects(IDirect3DSurface8 *pSourceS
 		}
 		else if (SourceDesc.Pool == D3DPOOL_SYSTEMMEM)
 		{
+			if (DestinationVbb)
+				InterlockedIncrement(&g_rcvrVbb.unscaled);   // RCVR: copied at the game's size (logged)
 			const POINT pt = { DestinationRect.left, DestinationRect.top };
 
 			hr = ProxyInterface->UpdateSurface(Source9, &SourceRect, Destination9, &pt);
@@ -880,6 +917,27 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::EndScene()
 }
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::Clear(DWORD Count, const D3DRECT *pRects, DWORD Flags, D3DCOLOR Color, float Z, DWORD Stencil)
 {
+	// RCVR: rects on the Headset resolution picture (rcvr_ex.h) are in the game's back buffer's pixels (no rects: the
+	// viewport, scaled already)
+	if (Count != 0 && pRects != nullptr && RcvrVbbIsTarget(ProxyInterface))
+	{
+		D3DRECT Small[16];
+		D3DRECT *Rects = Count <= 16 ? Small : new (std::nothrow) D3DRECT[Count];
+		if (Rects != nullptr)
+		{
+			for (DWORD i = 0; i < Count; i++)
+			{
+				Rects[i].x1 = RcvrVbbScaleI(pRects[i].x1, g_rcvrVbb.sx, g_rcvrVbb.w);
+				Rects[i].x2 = RcvrVbbScaleI(pRects[i].x2, g_rcvrVbb.sx, g_rcvrVbb.w);
+				Rects[i].y1 = RcvrVbbScaleI(pRects[i].y1, g_rcvrVbb.sy, g_rcvrVbb.h);
+				Rects[i].y2 = RcvrVbbScaleI(pRects[i].y2, g_rcvrVbb.sy, g_rcvrVbb.h);
+			}
+			const HRESULT hr = ProxyInterface->Clear(Count, Rects, Flags, Color, Z, Stencil);
+			if (Rects != Small)
+				delete[] Rects;
+			return hr;
+		}
+	}
 	return ProxyInterface->Clear(Count, pRects, Flags, Color, Z, Stencil);
 }
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::SetTransform(D3DTRANSFORMSTATETYPE State, const D3DMATRIX *pMatrix)
@@ -896,11 +954,23 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::MultiplyTransform(D3DTRANSFORMSTATETY
 }
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::SetViewport(const D3DVIEWPORT8 *pViewport)
 {
+	if (pViewport == nullptr)
+		return D3DERR_INVALIDCALL;
+
+	bool OnVbb = false;
 	IDirect3DSurface9 *pCurrentRenderTarget = nullptr;
 	if (SUCCEEDED(ProxyInterface->GetRenderTarget(0, &pCurrentRenderTarget)))
 	{
 		D3DSURFACE_DESC Desc;
 		pCurrentRenderTarget->GetDesc(&Desc);
+
+		// RCVR: on the Headset resolution picture (rcvr_ex.h) the game's viewport is in its back buffer's pixels
+		OnVbb = pCurrentRenderTarget == g_rcvrVbb.bb && g_rcvrVbb.bb != nullptr;
+		if (OnVbb)
+		{
+			Desc.Width = g_rcvrVbb.gw;
+			Desc.Height = g_rcvrVbb.gh;
+		}
 
 		pCurrentRenderTarget->Release();
 
@@ -908,11 +978,30 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::SetViewport(const D3DVIEWPORT8 *pView
 			return D3DERR_INVALIDCALL;
 	}
 
+	if (OnVbb)
+	{
+		const D3DVIEWPORT9 Scaled = RcvrVbbScaleVp(*pViewport);
+		g_rcvrVbb.gameVp = *pViewport;
+		g_rcvrVbb.setVp = Scaled;
+		return ProxyInterface->SetViewport(&Scaled);
+	}
+
 	return ProxyInterface->SetViewport(pViewport);
 }
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::GetViewport(D3DVIEWPORT8 *pViewport)
 {
-	return ProxyInterface->GetViewport(pViewport);
+	const HRESULT hr = ProxyInterface->GetViewport(pViewport);
+
+	// RCVR: on the Headset resolution picture, the viewport in the game's back buffer's pixels again
+	if (SUCCEEDED(hr) && pViewport != nullptr && RcvrVbbIsTarget(ProxyInterface))
+	{
+		if (memcmp(pViewport, &g_rcvrVbb.setVp, sizeof(D3DVIEWPORT9)) == 0)
+			*pViewport = g_rcvrVbb.gameVp;
+		else
+			*pViewport = RcvrVbbUnscaleVp(*pViewport);
+	}
+
+	return hr;
 }
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::SetMaterial(const D3DMATERIAL8 *pMaterial)
 {
@@ -1355,27 +1444,41 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::GetCurrentTexturePalette(UINT *pPalet
 
 	return ProxyInterface->GetCurrentTexturePalette(pPaletteNumber);
 }
+// RCVR: on the Headset resolution picture (rcvr_ex.h), the game's screen-pixel (pretransformed) draws are drawn again
+// with their positions in the picture's pixels (main.cpp's RcvrVbbDraw)
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT PrimitiveCount)
 {
 	ApplyClipPlanes();
+	HRESULT hr;
+	if (g_rcvrVbb.bb != nullptr && RcvrVbbDraw(ProxyInterface, 0, PrimitiveType, 0, 0, 0, StartVertex, PrimitiveCount, nullptr, D3DFMT_UNKNOWN, nullptr, 0, &hr))
+		return D3D_OK;
 	ProxyInterface->DrawPrimitive(PrimitiveType, StartVertex, PrimitiveCount);
 	return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::DrawIndexedPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT MinIndex, UINT NumVertices, UINT StartIndex, UINT PrimitiveCount)
 {
 	ApplyClipPlanes();
+	HRESULT hr;
+	if (g_rcvrVbb.bb != nullptr && RcvrVbbDraw(ProxyInterface, 1, PrimitiveType, CurrentBaseVertexIndex, MinIndex, NumVertices, StartIndex, PrimitiveCount, nullptr, D3DFMT_UNKNOWN, nullptr, 0, &hr))
+		return D3D_OK;
 	ProxyInterface->DrawIndexedPrimitive(PrimitiveType, CurrentBaseVertexIndex, MinIndex, NumVertices, StartIndex, PrimitiveCount);
 	return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::DrawPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void *pVertexStreamZeroData, UINT VertexStreamZeroStride)
 {
 	ApplyClipPlanes();
+	HRESULT hr;
+	if (g_rcvrVbb.bb != nullptr && RcvrVbbDraw(ProxyInterface, 2, PrimitiveType, 0, 0, 0, 0, PrimitiveCount, nullptr, D3DFMT_UNKNOWN, pVertexStreamZeroData, VertexStreamZeroStride, &hr))
+		return D3D_OK;
 	ProxyInterface->DrawPrimitiveUP(PrimitiveType, PrimitiveCount, pVertexStreamZeroData, VertexStreamZeroStride);
 	return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Direct3DDevice8::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT MinVertexIndex, UINT NumVertexIndices, UINT PrimitiveCount, const void *pIndexData, D3DFORMAT IndexDataFormat, const void *pVertexStreamZeroData, UINT VertexStreamZeroStride)
 {
 	ApplyClipPlanes();
+	HRESULT hr;
+	if (g_rcvrVbb.bb != nullptr && RcvrVbbDraw(ProxyInterface, 3, PrimitiveType, 0, MinVertexIndex, NumVertexIndices, 0, PrimitiveCount, pIndexData, IndexDataFormat, pVertexStreamZeroData, VertexStreamZeroStride, &hr))
+		return D3D_OK;
 	ProxyInterface->DrawIndexedPrimitiveUP(PrimitiveType, MinVertexIndex, NumVertexIndices, PrimitiveCount, pIndexData, IndexDataFormat, pVertexStreamZeroData, VertexStreamZeroStride);
 	return D3D_OK;
 }

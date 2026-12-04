@@ -29,6 +29,7 @@ static ID3D11Device*        g_d11      = nullptr;
 static ID3D11DeviceContext* g_ctx      = nullptr;
 static ID3D11Texture2D*     g_eyeTex[2] = {};
 static UINT                 g_texW = 0, g_texH = 0;
+static UINT                 g_recW = 0, g_recH = 0;   // SteamVR's size for an eye (its own resolution setting included)
 
 static IDirect3DSurface9*   g_rt  = nullptr;   // resolved copy of the backbuffer (GPU)
 static IDirect3DSurface9*   g_sys = nullptr;   // system-memory copy we can lock
@@ -485,6 +486,16 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
     g_texW = w; g_texH = h;
     Log("Eye textures %ux%u", w, h);
     ComputeBounds();
+    {
+        // how much of the picture an eye sees (the game's frame is wider than an eye's view, and is cut to it unless
+        // Exact per-eye view is on), against what SteamVR asks for - and where to get more
+        float du = fminf(g_bounds[0].uMax, 1.0f) - fmaxf(g_bounds[0].uMin, 0.0f), dv = fminf(g_bounds[0].vMax, 1.0f) - fmaxf(g_bounds[0].vMin, 0.0f);
+        if (g_cfg.exactProjection && g_cfg.stereoMode != 0) du = dv = 1.0f;
+        UINT uw = (UINT)(fmaxf(du, 0.0f) * w + 0.5f), uh = (UINT)(fmaxf(dv, 0.0f) * h + 0.5f);
+        bool low = g_recW && uw < g_recW * 8 / 10 && g_cfg.renderScale < 2.99f;
+        Log("Each eye sees about %ux%u of the %ux%u picture (SteamVR's size for this headset: %ux%u)%s", uw, uh, w, h, g_recW, g_recH,
+            low ? " - \"Headset resolution\" in the RCVR menu (VIEW) draws it bigger" : "");
+    }
     return true;
 }
 
@@ -531,6 +542,7 @@ bool VR_Init()
     }
     uint32_t rw = 0, rh = 0;
     g_hmd->GetRecommendedRenderTargetSize(&rw, &rh);
+    g_recW = rw; g_recH = rh;
     g_reqT = reqT; g_reqTv = reqTv;
     float aspect = reqT / reqTv;
     Log("Headset IPD %.1f mm, SteamVR per-eye size %ux%u", g_ipd * 1000.0f, rw, rh);
@@ -760,6 +772,7 @@ bool VR_ScreenForLaser(vr::VROverlayHandle_t* h, unsigned* texW, unsigned* texH,
 {
     if (!g_active || !g_screenShown || g_ovlHandle == vr::k_ulOverlayHandleInvalid || !g_texW || !g_texH) return false;
     *h = g_ovlHandle; *texW = g_texW; *texH = g_texH;
+    if (g_rcvrVbb.bb) { *texW = g_rcvrVbb.gw; *texH = g_rcvrVbb.gh; }   // (Headset resolution: the game's own pixels, its menus' mouse)
     DWORD now = GetTickCount();
     *menuUp = (g_lastMenuTick && now - g_lastMenuTick < 250) || now - g_lastViewTick > 400;
     return true;

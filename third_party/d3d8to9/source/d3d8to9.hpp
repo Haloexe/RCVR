@@ -368,6 +368,7 @@ private:
 	IDirect3DSurface9 *const ProxyInterface;
 	BYTE RcvrLockState = 0;               // RCVR: a lock on a stand-in's system-memory twin (1 written, 2 only a rect)
 	RECT RcvrLockRect = {};
+	IDirect3DSurface9 *RcvrVbbLocked = nullptr;   // RCVR: locked instead of the Headset resolution picture (its copy)
 };
 
 class Direct3DVolume8 : public IDirect3DVolume8, public AddressLookupTableObject

@@ -89,6 +89,17 @@ HRESULT STDMETHODCALLTYPE Direct3DSurface8::GetDesc(D3DSURFACE_DESC8 *pDesc)
 	if (Device->RcvrEx && RcvrHoldOf(ProxyInterface) != nullptr)
 		pDesc->Pool = D3DPOOL_MANAGED;     // RCVR: a level of a stand-in for a managed texture
 
+	// RCVR: the Headset resolution picture and its depth buffer (rcvr_ex.h) are the game's back buffer and depth buffer,
+	// at their size
+	if (ProxyInterface != nullptr && (ProxyInterface == g_rcvrVbb.bb || ProxyInterface == g_rcvrVbb.ds))
+	{
+		const UINT64 Full = (UINT64)pDesc->Width * pDesc->Height;
+		if (Full != 0)
+			pDesc->Size = (UINT)((UINT64)pDesc->Size * g_rcvrVbb.gw * g_rcvrVbb.gh / Full);
+		pDesc->Width = g_rcvrVbb.gw;
+		pDesc->Height = g_rcvrVbb.gh;
+	}
+
 	return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Direct3DSurface8::LockRect(D3DLOCKED_RECT *pLockedRect, const RECT *pRect, DWORD Flags)
@@ -105,10 +116,28 @@ HRESULT STDMETHODCALLTYPE Direct3DSurface8::LockRect(D3DLOCKED_RECT *pLockedRect
 		}
 		return hr;
 	}
+	// RCVR: the game reading its back buffer (screenshots) while the Headset resolution picture stands in for it
+	// (rcvr_ex.h): a copy of the picture at the back buffer's size. If that can't be made, the picture itself (its top
+	// left corner, at the back buffer's size).
+	if (ProxyInterface == g_rcvrVbb.bb && g_rcvrVbb.bb != nullptr)
+	{
+		IDirect3DSurface9 *Copy = RcvrVbbReadback(Device->GetProxyInterface());
+		if (Copy != nullptr && SUCCEEDED(Copy->LockRect(pLockedRect, pRect, Flags & (D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK))))
+		{
+			RcvrVbbLocked = Copy;
+			return D3D_OK;
+		}
+	}
 	return ProxyInterface->LockRect(pLockedRect, pRect, Flags);
 }
 HRESULT STDMETHODCALLTYPE Direct3DSurface8::UnlockRect()
 {
+	if (RcvrVbbLocked != nullptr)
+	{
+		IDirect3DSurface9 *Copy = RcvrVbbLocked;
+		RcvrVbbLocked = nullptr;
+		return Copy->UnlockRect();
+	}
 	RcvrHold *h = Device->RcvrEx ? RcvrHoldOf(ProxyInterface) : nullptr;
 	if (h != nullptr && h->twin != nullptr)
 	{

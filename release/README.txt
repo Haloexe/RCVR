@@ -68,6 +68,9 @@ FIRST TIME IN
 - In the game's video options, turn VSync off (SteamVR paces the frames) and
   pick a high resolution. RCVR widens the game's field of view by itself to
   fill your headset.
+- Looks blurry? Raise "Headset resolution" in the RCVR menu (VIEW). It makes
+  the game draw each eye bigger than its window: 200% is twice as wide and
+  twice as tall. Higher works the graphics card harder.
 - Face forward and press F6 to recenter (or "Recenter view" in the RCVR
   menu). Recenter standing up if you play standing.
 - Hold the right thumbstick in for about a second to open the RCVR menu (or
@@ -174,6 +177,8 @@ the build. Please include that file with any report.
 - The game stays on a flat screen floating in VR, or there's no VR at all:
   RCVR didn't start VR. Start SteamVR first, then the game. The log says
   "VR_Init failed" when RCVR couldn't find SteamVR.
+- It's blurry: raise "Headset resolution" in the RCVR menu (VIEW). The log's
+  "Each eye sees about" line says how many pixels each eye gets.
 - It stutters: raise the headset's refresh rate (FIRST TIME IN). The log's
   "Perf:" lines every 5 seconds show the frame rate and what took the time.
 - The world feels too big or too small: RCVR menu > VIEW > "Restore
