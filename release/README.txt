@@ -110,13 +110,16 @@ MENUS
 -----
 Point a controller at a menu - the game's own, or the RCVR menu - and a laser
 shows where you're pointing. Pull that controller's trigger to click. Pull the
-other controller's trigger to move the laser to that hand.
+other controller's trigger to move the laser to that hand. On the game's menus
+the laser is the mouse: once you move the dot, the game's arrow follows it and
+the button under it lights up.
 
 In the RCVR menu, point at a setting to see what it does, and click its < or >
 to change it (hold the trigger to keep going).
 
-The sticks still move through menus, A selects and B goes back. To turn the
-laser off, use "Laser pointer in menus" in the RCVR menu.
+The sticks still move through menus, A selects and B goes back. After the
+stick has moved through a menu, move the dot again to bring the arrow back. To
+turn the laser off, use "Laser pointer in menus" in the RCVR menu.
 
 
 YOUR GEAR
@@ -177,8 +180,9 @@ the build. Please include that file with any report.
   recommended view settings".
 - A gun sits wrong in your hand: press F12, move it with the sticks, and
   press F12 again to save it for that gun.
-- The game's mouse cursor doesn't follow the laser: use the sticks and A,
-  and send the log.
+- The game's arrow doesn't follow the laser: move the dot a little (after
+  the stick, the laser takes the mouse back once the dot moves). If it still
+  doesn't, use the sticks and A, and send the log.
 - Plain grey gloves instead of the commando's, and the log says "Game art:
   ... missing": RCVR couldn't read those from the game's files. On Steam,
   Verify integrity of game files, and send the log.

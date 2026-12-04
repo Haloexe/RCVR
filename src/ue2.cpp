@@ -195,6 +195,7 @@ static int ReadPropOffsets(const char* pathA, const char* pathB, int expectedGap
 // camera right after PlayerCalcView. The scope's view is drawn with a narrow one (set around that one Draw).
 static void* g_viewPC = nullptr;
 static void* g_focusMenu = nullptr;            // the game's menu that last drew with the focus (DrawMenu) - the laser pointer
+static DWORD g_focusMenuTick = 0;              // when it last drew with the focus
 static void* g_drawViewport = nullptr;         // the viewport the game draws (UGameEngine::Draw)
 static float g_cullFov = 85.0f;                 // the view angle the engine's actor cull checks use (see PatchCullDistance)
 static bool  g_cullPatched = false;
@@ -393,6 +394,7 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
         bool hasFocus = (((uint32_t*)parms)[1] & 1) != 0;
         if (hasFocus) {
             VR_NoteMenu();
+            g_focusMenuTick = GetTickCount();
             if (self != g_focusMenu) {
                 g_focusMenu = self;
                 static int logs = 0;
@@ -3746,6 +3748,123 @@ int UE2_SetMenuMouse(float bx, float by, float cx, float cy, unsigned bw, unsign
         }
     }
     return written;
+}
+
+// ---- the laser as the game's mouse (laser.cpp). MouseX / MouseY under the dot put a click in the right place (a press
+// looks for the button under them: AMenuBase's mouse-down calls HandleMouseMove(false)), but a menu only draws its
+// arrow there, and only lights up the button under it as it moves, while it believes a mouse is in use: bShowMouseCursor
+// set and bHideMousecursor clear (AMenuBase::DrawMenu, XInterface). Driven by the controller as keys, the menus hide
+// it - so the arrow didn't follow the laser and nothing lit up under it. While the laser has the game's mouse, the menu
+// with the focus is told a mouse is in use (LastInputSource = IS_Mouse), its arrow is shown (where it has one: a menu
+// with bShowMouseCursor off has none, and one without its arrow's picture is left as it is - the game draws it without
+// a check), and the game's own AMenuBase::HandleMouseMove(true) - what a moved mouse calls - finds the button under the
+// dot whenever the dot moves. The stick on the menus hands them back to the keys: what RCVR changed is put back.
+typedef void (__fastcall* MenuMouseMove_t)(void* self, void* edx, int over);   // AMenuBase::HandleMouseMove(bool)
+static MenuMouseMove_t pMenuMouseMove = nullptr;
+static int      g_mmState = 0;                 // 0 not looked yet, 1 ready, -1 not available
+static void*    g_clsMenuBase = nullptr;
+static int      g_mmSrc = -1, g_mmBits = -1, g_mmAccept = -1, g_mmTex = -1, g_mmDel = -1;
+static uint32_t g_mmShow = 0, g_mmHide = 0, g_mmAcceptBit = 0, g_mmDelBit = 0;
+static void*    g_mmMenu = nullptr;            // the menu RCVR changed, and what it had before
+static int      g_mmSrcWas = -1;
+static bool     g_mmHid = false;
+static float    g_mmLastX = -1e9f, g_mmLastY = -1e9f;
+static DWORD    g_mmLastT = 0;
+static bool MenuGone(void* m)              // not a live menu of XInterface's kind, or closed (destroyed, not yet freed)
+{
+    if (!m || !LooksLikeUObject(m) || !IsA(m, g_clsMenuBase)) return true;
+    return g_mmDel > 0 && (*(uint32_t*)((uint8_t*)m + g_mmDel) & g_mmDelBit) != 0;
+}
+static bool MenuMouseReady()
+{
+    if (g_mmState) return g_mmState > 0;
+    if (!pStaticFindObject || !LearnPropSlot()) return false;                     // (not yet: tried again)
+    if (g_focusMenu && LooksLikeUObject(g_focusMenu)) { UE2_LearnClassClass(g_focusMenu); LearnSuper(*(void**)((uint8_t*)g_focusMenu + 0x24)); }
+    if (!g_classClass || g_offSuper == -2) return false;
+    g_mmState = -1;
+    if (g_offSuper < 0) { Log("Menus' mouse: the menus' classes can't be told apart - their buttons can't follow the laser (clicks still work)"); return false; }
+    HMODULE xi = GetModuleHandleA("XInterface.dll");
+    pMenuMouseMove = xi ? (MenuMouseMove_t)GetProcAddress(xi, "?HandleMouseMove@AMenuBase@@QAEX_N@Z") : nullptr;
+    g_clsMenuBase = FindClassObj("MenuBase");
+    auto in = [](int o) { return o >= 0x28 && o < 0x2000; };
+    g_mmSrc = UE2_PropOffsetIn("Menu", "LastInputSource");
+    if (!in(g_mmSrc)) g_mmSrc = -1;
+    int offShow = -1, offHide = -1;
+    if (UE2_BoolProp("Menu", "bShowMouseCursor", offShow, g_mmShow) && UE2_BoolProp("Menu", "bHideMousecursor", offHide, g_mmHide) &&
+        offShow == offHide && g_mmShow != g_mmHide) g_mmBits = offShow;
+    if (!UE2_BoolProp("MenuBase", "bAcceptInput", g_mmAccept, g_mmAcceptBit)) g_mmAccept = -1;
+    if (!UE2_BoolProp("Actor", "bDeleteMe", g_mmDel, g_mmDelBit)) g_mmDel = -1;     // (a menu closed this moment)
+    g_mmTex = UE2_PropOffsetIn("MenuBase", "MouseCursorTexture");
+    if (!in(g_mmTex)) g_mmTex = -1;
+    char full[512] = "?";
+    if (g_clsMenuBase && pGetFullName) pGetFullName(g_clsMenuBase, nullptr, full);
+    Log("Menus' mouse: the laser as the game's mouse - %s, its HandleMouseMove %s; LastInputSource %s, the arrow's switches %s, "
+        "bAcceptInput %s, its picture %s", g_clsMenuBase ? full : "MenuBase not found", pMenuMouseMove ? "found" : "NOT found",
+        g_mmSrc > 0 ? "found" : "not found", g_mmBits > 0 ? "found" : "not found", g_mmAccept > 0 ? "found" : "not found",
+        g_mmTex > 0 ? "found" : "not found");
+    if (!g_clsMenuBase || (!pMenuMouseMove && g_mmBits < 0)) { Log("Menus' mouse: their buttons can't follow the laser - clicks still work"); return false; }
+    g_mmState = 1;
+    return true;
+}
+// What RCVR changed on a menu put back - when the keys take the menus back, and on the menu before when another one
+// takes the focus (it's changed again if it gets the focus back while the laser still has the mouse).
+void UE2_MenuMouseRelease()
+{
+    void* m = g_mmMenu;
+    g_mmMenu = nullptr;
+    g_mmLastT = 0;
+    if (g_mmState > 0 && !MenuGone(m)) {
+        uint8_t* o = (uint8_t*)m;
+        if (g_mmHid && g_mmBits > 0) *(uint32_t*)(o + g_mmBits) |= g_mmHide;
+        if (g_mmSrcWas >= 0 && g_mmSrc > 0 && o[g_mmSrc] == 1) o[g_mmSrc] = (uint8_t)g_mmSrcWas;
+    }
+    g_mmHid = false; g_mmSrcWas = -1;
+}
+// Each frame the laser has the game's mouse, with the dot at x, y of the game's picture (MouseX / MouseY written just
+// before, UE2_SetMenuMouse). Returns MM_* bits (common.h) for the log.
+int UE2_MenuMouseOwn(float x, float y)
+{
+    if (!MenuMouseReady()) return 0;
+    void* m = g_focusMenu;
+    if (GetTickCount() - g_focusMenuTick > 300 || MenuGone(m)) return 0;
+    uint8_t* o = (uint8_t*)m;
+    int r = MM_MENU;
+    if (g_mmAccept > 0 && !(*(uint32_t*)(o + g_mmAccept) & g_mmAcceptBit)) return r | MM_BUSY;      // (not taking input now)
+    bool fresh = m != g_mmMenu;
+    if (fresh) { UE2_MenuMouseRelease(); g_mmMenu = m; }
+    if (g_mmSrc > 0 && o[g_mmSrc] != 1) {
+        if (g_mmSrcWas < 0) g_mmSrcWas = o[g_mmSrc];
+        o[g_mmSrc] = 1;                                                          // IS_Mouse
+        r |= MM_SOURCE;
+    }
+    if (g_mmBits > 0) {
+        uint32_t& b = *(uint32_t*)(o + g_mmBits);
+        if (!(b & g_mmShow)) r |= MM_NOARROW;
+        else if (b & g_mmHide) {
+            void* tex = g_mmTex > 0 ? *(void**)(o + g_mmTex) : nullptr;
+            if (tex && LooksLikeUObject(tex)) { b &= ~g_mmHide; g_mmHid = true; r |= MM_SHOWN; }
+            else r |= MM_NOARROW;
+        }
+    }
+    DWORD now = GetTickCount();
+    if (pMenuMouseMove && (fresh || fabsf(x - g_mmLastX) >= 0.5f || fabsf(y - g_mmLastY) >= 0.5f || now - g_mmLastT >= 250)) {
+        g_mmLastX = x; g_mmLastY = y; g_mmLastT = now | 1;
+        pMenuMouseMove(m, nullptr, 1);
+        r |= MM_HOVER;
+    }
+    if (fresh) {
+        static int logs = 0;
+        if (logs < 16) {
+            ++logs;
+            const char* cn = UE2_ObjName(*(void**)(o + 0x24));
+            Log("Menus' mouse: %s follows the laser - %s%s", cn ? cn : "the menu",
+                (r & MM_NOARROW) ? "it has no arrow of its own, so only its buttons light up under the dot" :
+                (r & MM_SHOWN) ? "its arrow shown (it was hidden)" : "its arrow already showing",
+                (r & MM_SOURCE) ? (g_mmSrcWas == 3 ? ", told the mouse is in use (it had the controller)" :
+                                   g_mmSrcWas == 2 ? ", told the mouse is in use (it had the keyboard)" : ", told the mouse is in use") : "");
+        }
+    }
+    return r;
 }
 
 // Find an export by exact name, falling back to the first export whose name starts with `prefix`

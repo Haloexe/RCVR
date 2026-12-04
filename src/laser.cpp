@@ -5,9 +5,11 @@
 // moves it with the controller's newest pose, so it never lags the hand), the dot sits on the menu, facing you.
 //   - On the RCVR menu: pointing at a row picks it, the trigger works it (toggles, runs, or steps a value with the < >
 //     arrows - hold to keep stepping), and "more above / below" scrolls.
-//   - On the game's menus: the game's mouse cursor goes under the dot, and the trigger is its left button. The Windows
-//     cursor is put on the same spot of the game's window (the engine follows it in a window), and the menus' own
-//     cursor variables are written too where RCVR finds them (ue2.cpp) - whichever the game's menus go by.
+//   - On the game's menus: the laser is the game's mouse, and the trigger is its left button. Once the dot moves (or
+//     the trigger clicks), the menu's own arrow is drawn at the dot and the button under it lights up, as a moved
+//     mouse makes them do (ue2.cpp: the menus' cursor variables, and the game's own mouse-move code). The Windows
+//     cursor is put on the same spot of the game's window. Moving the stick through a menu hands it back to the keys
+//     until the dot moves again.
 // The sticks, A and B work as before.
 #include "common.h"
 #include <d3d11.h>
@@ -26,6 +28,13 @@ int  UE2_SetMenuMouse(float bx, float by, float cx, float cy, unsigned bw, unsig
 void UE2_TileLogArm(int frames);
 void UE2_TileLogFlush(float tx, float ty);
 void Motion_LaserTick(int hand, unsigned short us);
+static double Secs()
+{
+    static LARGE_INTEGER f = {};
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    LARGE_INTEGER c; QueryPerformanceCounter(&c);
+    return f.QuadPart ? (double)c.QuadPart / (double)f.QuadPart : GetTickCount() / 1000.0;
+}
 
 namespace {
 struct V { float x, y, z; };
@@ -360,28 +369,75 @@ static void ScreenButton(bool down)
     Motion_MenuClick(down);
     g_btnDown = down;
 }
+// ---- the laser as the game's mouse. It takes the mouse when the dot moves on purpose - faster than a resting hand
+// drifts - or the trigger clicks: then the menu's arrow is drawn at the dot and the button under it lights up, as with a
+// mouse (ue2.cpp, UE2_MenuMouseOwn). Moving the stick through a menu hands the menus back to the keys until the dot moves
+// again: else a hand resting with the laser on the screen would keep pulling the highlight back under the dot.
+static const float  kTakeFrac = 0.025f;    // of the picture's width: the dot this far from where it lingers takes the mouse
+static const double kLinger = 0.4;         // seconds: how quickly where the dot lingers catches up with it (a drift of
+                                           // under ~4 degrees a second never gets that far ahead)
+static bool     g_owns = false;            // the laser has the game's mouse
+static unsigned g_keysSeen = 0;
+static bool     g_anc = false;             // where the dot lingers
+static float    g_ancX = 0, g_ancY = 0;
+static double   g_ancT = 0;
+static int      g_ownLogs = 0;
+static void LetGo(const char* why)
+{
+    if (!g_owns) return;
+    g_owns = false;
+    UE2_MenuMouseRelease();
+    if (g_ownLogs < 16) { ++g_ownLogs; Log("Laser: %s - the game's menus go by the keys again until the dot moves", why); }
+}
 static void ScreenLaser(bool on, const Hit& hit, const Panel& p, const LaserHand& h, double now)
 {
+    unsigned keys = Motion_MenuKeysSent();
+    if (keys != g_keysSeen) { g_keysSeen = keys; LetGo("the stick moved through the menu"); g_anc = false; }
     if (!on) {
         if (g_btnDown) ScreenButton(false);
         g_screenSince = -1.0;
+        g_anc = false;
         return;
     }
     float bx = hit.u * p.texW, by = hit.v * p.texH;
     UE2_TileLogFlush(bx, by);                                             // (diagnostics: what the game drew last frame)
+    double t = Secs();
+    if (!g_anc) { g_anc = true; g_ancX = bx; g_ancY = by; g_ancT = t; }
+    else {
+        float k = 1.0f - (float)exp(-(t - g_ancT) / kLinger);
+        g_ancT = t;
+        g_ancX += (bx - g_ancX) * k; g_ancY += (by - g_ancY) * k;
+    }
+    if (!g_owns) {
+        float dx = bx - g_ancX, dy = by - g_ancY, thr = kTakeFrac * p.texW;
+        const char* why = h.pressed ? "the trigger" : dx * dx + dy * dy > thr * thr ? "the dot moved" : nullptr;
+        if (why) {
+            g_owns = true;
+            if (g_ownLogs < 16) { ++g_ownLogs; Log("Laser: the game's mouse follows the laser (%s)", why); }
+        }
+    }
     POINT scr; float cx = 0, cy = 0;
     bool win = OursForeground() && ClientPoint(bx, by, (unsigned)p.texW, (unsigned)p.texH, scr, cx, cy);
     if (win) {
         POINT cur; GetCursorPos(&cur);
         if (cur.x != scr.x || cur.y != scr.y) SetCursorPos(scr.x, scr.y);
     }
-    int vars = UE2_SetMenuMouse(bx, by, cx, cy, (unsigned)p.texW, (unsigned)p.texH);
+    int vars = 0, mm = 0;
+    if (g_owns) {
+        vars = UE2_SetMenuMouse(bx, by, cx, cy, (unsigned)p.texW, (unsigned)p.texH);
+        mm = UE2_MenuMouseOwn(bx, by);
+    }
     if (g_screenSince < 0.0) g_screenSince = now;
     // (diagnostics, a few times a session: the last tiles the game draws - its cursor among them - against the laser)
     if ((g_diag == 0 && now - g_screenSince > 0.3) || (g_diag == 1 && now - g_screenSince > 2.0) || (g_diag == 2 && now - g_screenSince > 6.0)) {
         ++g_diag;
-        Log("Laser: on the game's menu at %.0f, %.0f of %dx%d - the Windows cursor %s, %d of the menus' own cursor variables written",
-            bx, by, p.texW, p.texH, win ? "put there" : "not moved (the game's window isn't in front)", vars);
+        Log("Laser: on the game's menu at %.0f, %.0f of %dx%d - the Windows cursor %s; the game's mouse %s%s%s%s (%d of its cursor variables written)",
+            bx, by, p.texW, p.texH, win ? "put there" : "not moved (the game's window isn't in front)",
+            !g_owns ? "still with the keys (until the dot moves, or the trigger clicks)" : !(mm & MM_MENU) ? "follows the laser, but no menu has the focus just now" :
+            (mm & MM_BUSY) ? "follows the laser - the menu takes no input just now" : "follows the laser",
+            (mm & MM_HOVER) ? ", the button under it looked for" : "",
+            (mm & MM_NOARROW) ? ", the menu has no arrow" : (mm & MM_SHOWN) ? ", its arrow shown" : "",
+            (mm & MM_SOURCE) ? ", told the mouse is in use" : "", vars);
         UE2_TileLogArm(2);
     }
     if (h.pressed) { ScreenButton(true); if (g_btnDown) Motion_LaserTick(h.hand, 1600); }
@@ -393,8 +449,10 @@ static int g_active = -1;                  // the hand the laser is in
 static void Off()
 {
     if (g_btnDown) ScreenButton(false);
+    LetGo("the laser is off");
     ShowBeam(false); ShowDot(false);
     g_screenSince = -1.0;
+    g_anc = false;
 }
 bool Laser_Working() { return g_ready; }
 int Laser_Frame(int target, const LaserHand hands[2], int dominant)

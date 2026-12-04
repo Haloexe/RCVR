@@ -1314,6 +1314,7 @@ static void BodyCal_Update()
 }
 
 // ---- the laser pointer for menus (laser.cpp): the RCVR menu open, or the game's menus on the virtual screen
+static unsigned g_menuKeys = 0;                      // the stick's presses on the game's menus (Motion_MenuKeysSent)
 static int LaserPump()
 {
     int target = Menu_IsOpen() ? LASER_MENU : VR_InScreenMode() ? LASER_SCREEN : LASER_OFF;
@@ -1332,6 +1333,7 @@ static int LaserPump()
     return Laser_Frame(target, lh, 1);
 }
 void Motion_MenuClick(bool down) { HoldKey(IK_LeftMouse, down); }     // (only into the game's own window: HoldKey)
+unsigned Motion_MenuKeysSent() { return g_menuKeys; }
 void Motion_LaserTick(int hand, unsigned short us) { if (hand == 0 || hand == 1) Pulse(hand, us); }
 
 void Motion_PumpInput(void* engine, void* viewport)
@@ -1469,7 +1471,10 @@ void Motion_PumpInput(void* engine, void* viewport)
         float sx = fabsf(rx) > fabsf(lx) ? rx : lx, sy = fabsf(ry) > fabsf(ly) ? ry : ly;
         int dir = sy > 0.6f ? IK_Up : sy < -0.6f ? IK_Down : sx < -0.6f ? IK_Left : sx > 0.6f ? IK_Right : 0;
         DWORD now = GetTickCount();
-        if (dir && (dir != lastDir || now >= nextRepeat)) { TapKey(dir); nextRepeat = now + (dir != lastDir ? 400 : 140); }
+        if (dir && (dir != lastDir || now >= nextRepeat)) {
+            TapKey(dir); nextRepeat = now + (dir != lastDir ? 400 : 140);
+            ++g_menuKeys;                            // (the laser lets go of the game's mouse: laser.cpp)
+        }
         lastDir = dir;
         bool trigEnter = !g_cfg.laserPointer || !Laser_Working();     // (with the laser, the trigger clicks where it points)
         if (eA.pressed || (trigEnter && eRTrig.pressed)) TapKey(IK_Enter);

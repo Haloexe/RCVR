@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v137"
+#define RCVR_VERSION "v138"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -429,6 +429,12 @@ bool  Laser_Working();                 // its overlays are up (else the triggers
 int   Menu_Laser(bool on, float x, float y, bool pressed, bool down);    // menu.cpp: x, y in the menu picture's pixels;
                                                                          // returns 1 onto another row, 2 a click
 void  Motion_MenuClick(bool down);     // motion.cpp: the game's left mouse button (its menus)
+unsigned Motion_MenuKeysSent();        // motion.cpp: how many times the stick has moved through the game's menus (a count)
+// The laser as the game's mouse (ue2.cpp): on the menu with the focus, each frame the laser has it - MouseX / MouseY at
+// x, y written just before. Returns MM_* bits, for the log. UE2_MenuMouseRelease puts back what it changed.
+enum { MM_MENU = 1, MM_HOVER = 2, MM_SHOWN = 4, MM_SOURCE = 8, MM_NOARROW = 16, MM_BUSY = 32 };
+int   UE2_MenuMouseOwn(float x, float y);
+void  UE2_MenuMouseRelease();
 void  Motion_LaserTick(int hand, unsigned short us);   // ...a tick in that hand
 HWND  RCVR_GameWindow();               // main.cpp: the window the game draws into
 void  Menu_ToggleWeapons();
