@@ -23,6 +23,8 @@ void  Motion_ToggleCalibration();
 void  Motion_ResetHeldWeapon();
 void  Motion_ResetModuleSpots();
 void  Motion_SwallowButtons();
+bool  RCVR_RenderSize(float scale, unsigned* w, unsigned* h);   // main.cpp: the game's picture at that Headset resolution
+bool  RCVR_RenderSizeNow(unsigned* w, unsigned* h, int* state); // ...the one drawn now (0 in use, 1 coming, 2 next start)
 
 // ------------------------------------------------------------------ items
 enum ItemType { IT_HEADER, IT_FLOAT, IT_BOOL, IT_CHOICE, IT_ACTION };
@@ -81,18 +83,30 @@ static void ActWeaponsPage();
 static void ActBodyCal();
 
 static Item g_items[] = {
+    { IT_HEADER, "CROSSHAIR" },
+    { IT_BOOL,   "Crosshair",              "Crosshair", 0, &g_cfg.crosshair, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "A ring and dot where your gun points, on what it points at. Its colour says what that is: red an enemy, green a squadmate (amber: hurt), cyan something to use or pick up. Off = no crosshair at all - aim down the barrel (the rocket launcher's lock-on ring still shows while it locks on)." },
+    { IT_FLOAT,  "Crosshair size",         "CrosshairSize", &g_cfg.crosshairSize, 0, 0, 0.05f, 0.25f, 3.0f, "%.2f x", 1, 0, 0, 0, 0,
+      "1.00 = normal. It looks the same size near and far. Smaller hides less of what you aim at; bigger is easier to find." },
+    { IT_BOOL,   "Hide the game's crosshair", "HideGameCrosshair", 0, &g_cfg.hideGameCrosshair, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "The game's own crosshair sits in the middle of your view, where your head points - not where the gun points. On = it's hidden, with the crosshair above on or off. Off = it shows too." },
+
     { IT_HEADER, "VIEW" },
     { IT_ACTION, "Restore recommended view settings", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActRecommended,
-      "Both eyes, normal view at true-size zoom 1.00, eye alignment 95, world size 100%, stereo strength 1.00, true-size angles." },
+      "Both eyes, normal view at true-size zoom 1.00, head & hand scale 95, world size 100%, stereo strength 1.00, true-size angles." },
+    { IT_FLOAT,  "Headset resolution",     "RenderScale", &g_cfg.renderScale, 0, 0, 0.25f, 1.0f, 3.0f, "%.0f %%", 100, 0, 0, 0, 0,
+      "How big the game draws each eye. 100% = the size of its window (or screen). Higher is sharper and works the graphics card harder. Applies a moment after you stop changing it (the picture blinks once): the size beside it then says 'now'. Past your headset's own resolution (rcvr.log: \"SteamVR's size\") it gets little sharper." },
     { IT_FLOAT,  "World size",             "WorldSize", &g_cfg.worldSize, 0, 0, 2, 50, 200, "%.0f %%", 1, 0, 0, 0, 0,
       "How big the world feels. Above 100% you feel smaller (eyes lower and closer together), below 100% bigger." },
-    { IT_FLOAT,  "Eye alignment",          "WorldScale", &g_cfg.worldScale, 0, 0, 0.5f, 25, 160, "%.1f", 1, 0, 0, 0, 0,
-      "Matches your real head and hand movement to the game (units per metre). 95 matches this game's guns and characters; change World size instead to make the world feel bigger or smaller." },
+    { IT_FLOAT,  "Head & hand scale",      "WorldScale", &g_cfg.worldScale, 0, 0, 0.5f, 25, 160, "%.1f", 1, 0, 0, 0, 0,
+      "Keep it at 95: that matches your real head and hands to the game's guns and bodies (units per metre). Lower makes the world look giant and your movements in it small (your aim stays on your gun's barrel at any setting). It doesn't fix a doubled HUD. To make the world feel bigger or smaller, change World size instead." },
     { IT_BOOL,   "Swap eyes (test)",       "SwapEyes", 0, &g_cfg.swapEyes, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "Test: if near things look wrong / magnified but far things look fine, see if this fixes it." },
     { IT_FLOAT,  "Stereo strength",        "IPDScale", &g_cfg.ipdScale, 0, 0, 0.05f, 0.3f, 2.0f, "%.2f x", 1, 0, 0, 0, 0,
       "Multiplies your real eye distance. 1.00 is true to life." },
     { IT_BOOL,   "Hide screen effects",    "HideFrameFx", 0, &g_cfg.hideFrameFx, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "Skips the game's full-screen copy effects (shake ripples, healing glow) that show as a black square in VR." },
+    { IT_BOOL,   "Game's helmet visor",    "GameVisor", 0, &g_cfg.gameVisor, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "On (the default): the game's own Helmet option works in VR - with it on, the HUD on the commando's 3D helmet visor, as in the game; with it off, the plain HUD. RCVR puts the visor in front of each eye and draws it at the headset's field of view, so it shouldn't double up or come out oversized (new: say if it does). Off: the HUD is drawn flat in the middle of your view, whatever the game's Helmet option says." },
     { IT_BOOL,   "Game's screen flashes and tints", "ScreenTint", 0, &g_cfg.screenTint, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "The game's white-outs, black-outs and colour tints (the prologue's scene changes and growth tank, an electric shock, death) in the headset, as the game mixes them into its picture." },
     { IT_BOOL,   "Night vision look",      "NightVision", 0, &g_cfg.nightVision, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
@@ -106,9 +120,9 @@ static Item g_items[] = {
     { IT_FLOAT,  "Zoom (only if exact view is off)", "ViewTrim", &g_cfg.viewTrim, 0, 0, 0.01f, 0.5f, 1.5f, "%.2f", 1, 0, 0, 0, 0,
       "1.00 = true-to-life angles." },
     { IT_FLOAT,  "HUD size",               "HudFov", &g_cfg.hudFov, 0, 0, 5, 0, 120, "%.0f deg", 1, 0, 0, 0, 0,
-      "How wide the helmet HUD (squad health, your shield and health, ammo, prompts) is spread. Smaller = closer to the centre. 0 = as the game draws it." },
+      "How wide the helmet HUD (squad health, your shield and health, ammo, prompts) is spread. Smaller = closer to the centre. With the game's Helmet option on (Game's helmet visor), the whole visor is sized so its HUD spans this much - 84 is its own size. 0 = as the game draws it." },
     { IT_FLOAT,  "HUD height",             "HudUp", &g_cfg.hudUp, 0, 0, 1, -20, 20, "%+.0f deg", 1, 0, 0, 0, 0,
-      "Raises (+) or lowers (-) the helmet HUD. Raise it to bring the squad and ammo readouts at the bottom nearer your view." },
+      "Raises (+) or lowers (-) the helmet HUD - the game's helmet visor too. Raise it to bring the squad and ammo readouts at the bottom nearer your view." },
     { IT_CHOICE, "Stereo mode",            "Stereo", 0, 0, &g_cfg.stereoMode, 0, 0, 0, 0, 1, kStereoNames, kStereoVals, 3, 0,
       "Both eyes every frame is best. Mono is fastest." },
     { IT_BOOL,   "Head position tracking (6DoF)", "PositionalTracking", 0, &g_cfg.positionalTracking, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
@@ -202,10 +216,18 @@ static Item g_items[] = {
     { IT_BOOL,   "Gun-hand bash",          "MeleeGunBash", 0, &g_cfg.meleeGunBash, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "A hard swing of the gun hand also strikes." },
     { IT_BOOL,   "Melee needs a fist",     "MeleeNeedsFist", 0, &g_cfg.meleeNeedsFist, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "Only strike while squeezing the free hand's grip." },
     { IT_BOOL,   "Melee aim assist",       "MeleeAssist", 0, &g_cfg.meleeAssist, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "Strikes land on the enemy nearest your swing." },
-    { IT_BOOL,   "Vibration",              "Haptics", 0, &g_cfg.haptics, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 },
-    { IT_BOOL,   "Crosshair on the gun",   "Crosshair", 0, &g_cfg.crosshair, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 },
-    { IT_FLOAT,  "Crosshair size",         "CrosshairSize", &g_cfg.crosshairSize, 0, 0, 0.05f, 0.25f, 3.0f, "%.2f x", 1, 0, 0, 0, 0, 0 },
-    { IT_BOOL,   "Hide the game's crosshair", "HideGameCrosshair", 0, &g_cfg.hideGameCrosshair, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 },
+    { IT_BOOL,   "Vibration",              "Haptics", 0, &g_cfg.haptics, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "The controllers vibrate: as you fire, and with the four below. Off = no vibration at all." },
+    { IT_BOOL,   "Vibration: jump and land", "HapticJump", 0, &g_cfg.hapticJump, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "A kick in both hands as you jump, and a thud as you land - harder the further you fell." },
+    { IT_BOOL,   "Vibration: your hits",   "HapticHits", 0, &g_cfg.hapticHits, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "A tick in your gun hand when your shot (or grenade) hits an enemy, and two when it kills." },
+    { IT_BOOL,   "Vibration: explosions",  "HapticExplosions", 0, &g_cfg.hapticExplosions, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "Explosions near you shake both hands - harder and longer the nearer they are. Big ones are felt from further away." },
+    { IT_BOOL,   "Vibration: footsteps",   "HapticFootsteps", 0, &g_cfg.hapticFootsteps, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "A light tap at each step as you move, one hand then the other - harder when you run." },
+    { IT_FLOAT,  "Extra vibration strength", "HapticStrength", &g_cfg.hapticStrength, 0, 0, 0.1f, 0.2f, 2.0f, "%.1f x", 1, 0, 0, 0, 0,
+      "How strong the jump, hit, explosion and footstep vibrations are (firing's stays as it is)." },
     { IT_BOOL,   "Hold third-person gun model", "ThirdPersonWeapon", 0, &g_cfg.thirdPersonWeapon, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "Off = the game's first-person arms + gun." },
     { IT_FLOAT,  "Held gun size",          0, 0, 0, 0, 0.02f, 0.1f, 4.0f, "%.2f x", 1, 0, 0, 0, 0,
@@ -379,6 +401,13 @@ static void ValueText(const Item& it, char* out, int n)
         float* p = FloatPtr(it, &wn);
         if (!p) { snprintf(out, n, "(no gun)"); break; }
         snprintf(out, n, it.fmt, *p * it.show);
+        unsigned w = 0, h = 0;                                   // (the picture's size it comes to - and whether it's in use)
+        int st = 0;
+        if (p == &g_cfg.renderScale && RCVR_RenderSizeNow(&w, &h, &st)) {
+            size_t l = strlen(out);
+            if (st == 0) snprintf(out + l, n - (int)l, "  %ux%u now", w, h);
+            else if (RCVR_RenderSize(*p, &w, &h)) snprintf(out + l, n - (int)l, st == 1 ? "  %ux%u soon" : "  %ux%u next start", w, h);
+        } else if (p == &g_cfg.renderScale && RCVR_RenderSize(*p, &w, &h)) { size_t l = strlen(out); snprintf(out + l, n - (int)l, "  (%ux%u)", w, h); }
         break;
     }
     case IT_BOOL:   snprintf(out, n, "%s", *it.b ? "ON" : "OFF"); break;

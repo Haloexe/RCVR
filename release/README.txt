@@ -68,6 +68,9 @@ FIRST TIME IN
 - In the game's video options, turn VSync off (SteamVR paces the frames) and
   pick a high resolution. RCVR widens the game's field of view by itself to
   fill your headset.
+- Looks blurry? Raise "Headset resolution" in the RCVR menu (VIEW). It makes
+  the game draw each eye bigger than its window: 200% is twice as wide and
+  twice as tall. Higher works the graphics card harder.
 - Face forward and press F6 to recenter (or "Recenter view" in the RCVR
   menu). Recenter standing up if you play standing.
 - Hold the right thumbstick in for about a second to open the RCVR menu (or
@@ -101,6 +104,14 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
   Punch or slash with your free hand: the wrist knife.
   Swing the gun hard:   a gun bash.
 
+  The buttons press the game's own keys. If you changed a key in the game's
+  Controls menu (put zoom on the right mouse button, say), the button follows
+  your binding: the left trigger still throws a grenade.
+
+  The controllers vibrate as you fire, jump and land, when your shots hit
+  an enemy (twice for a kill) and when something explodes near you.
+  Footsteps can vibrate too. Each has its own switch in the RCVR menu.
+
   Keyboard: F6 recenter, F10 virtual screen (auto / always / never),
   F11 stereo mode, Scroll Lock head tracking on/off, numpad + RCVR menu,
   - (main keyboard) weapon spawner, F12 move the gun in your hand.
@@ -110,13 +121,21 @@ MENUS
 -----
 Point a controller at a menu - the game's own, or the RCVR menu - and a laser
 shows where you're pointing. Pull that controller's trigger to click. Pull the
-other controller's trigger to move the laser to that hand.
+other controller's trigger to move the laser to that hand. On the game's menus
+the laser is the mouse: once you move the dot, the game's arrow follows it and
+the button under it lights up.
 
 In the RCVR menu, point at a setting to see what it does, and click its < or >
 to change it (hold the trigger to keep going).
 
-The sticks still move through menus, A selects and B goes back. To turn the
-laser off, use "Laser pointer in menus" in the RCVR menu.
+CROSSHAIR is at the top of the RCVR menu: turn the crosshair on or off and
+change its size. With it off there's no crosshair at all. "Hide the game's
+crosshair" keeps the game's own (in the middle of your view, where your head
+points) away either way.
+
+The sticks still move through menus, A selects and B goes back. After the
+stick has moved through a menu, move the dot again to bring the arrow back. To
+turn the laser off, use "Laser pointer in menus" in the RCVR menu.
 
 
 YOUR GEAR
@@ -171,14 +190,29 @@ the build. Please include that file with any report.
 - The game stays on a flat screen floating in VR, or there's no VR at all:
   RCVR didn't start VR. Start SteamVR first, then the game. The log says
   "VR_Init failed" when RCVR couldn't find SteamVR.
+- It's blurry: raise "Headset resolution" in the RCVR menu (VIEW). The size
+  beside it says "now" once it's in use. The log's "Each eye sees about" line
+  says how many pixels each eye gets, against SteamVR's size for your
+  headset; going past that makes little difference.
 - It stutters: raise the headset's refresh rate (FIRST TIME IN). The log's
   "Perf:" lines every 5 seconds show the frame rate and what took the time.
 - The world feels too big or too small: RCVR menu > VIEW > "Restore
   recommended view settings".
+- Your hands don't line up with the guns: keep "Head & hand scale" (VIEW;
+  "Eye alignment" before v142) at 95. "Restore recommended view settings"
+  puts it back. Lowering it doesn't fix a doubled HUD. Since v143 your
+  shots and crosshair stay on the gun's barrel at any setting.
+- The game's Helmet option works in VR (since v147): on, the HUD is on the
+  helmet's 3D visor; off, the plain HUD. "HUD size" and "HUD height" (VIEW)
+  size and raise the visor too (since v148; 84 is its own size). If the
+  visor looks doubled, turn off "Game's helmet visor" in the RCVR menu
+  (VIEW): the HUD is then drawn flat in the middle of your view, whatever
+  the option.
 - A gun sits wrong in your hand: press F12, move it with the sticks, and
   press F12 again to save it for that gun.
-- The game's mouse cursor doesn't follow the laser: use the sticks and A,
-  and send the log.
+- The game's arrow doesn't follow the laser: move the dot a little (after
+  the stick, the laser takes the mouse back once the dot moves). If it still
+  doesn't, use the sticks and A, and send the log.
 - Plain grey gloves instead of the commando's, and the log says "Game art:
   ... missing": RCVR couldn't read those from the game's files. On Steam,
   Verify integrity of game files, and send the log.

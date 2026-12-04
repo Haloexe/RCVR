@@ -73,6 +73,9 @@ void LoadConfig(const char* ini)
     c.exactProjection    = IniBool (ini, "ExactProjection",    c.exactProjection);
     c.viewTrim           = IniFloat(ini, "ViewTrim",           c.viewTrim);
     if (c.viewTrim < 0.5f || c.viewTrim > 1.5f) c.viewTrim = 1.0f;
+    c.renderScale        = IniFloat(ini, "RenderScale",        c.renderScale);
+    if (!(c.renderScale >= 1.0f)) c.renderScale = 1.0f;      // (also catches NaN)
+    if (c.renderScale > 3.0f) c.renderScale = 3.0f;
     c.gameFov            = IniFloat(ini, "GameFOV",            c.gameFov);
     c.forceFov           = IniFloat(ini, "ForceFOV",           c.forceFov);
     c.recenterKey        = IniInt  (ini, "RecenterKey",        c.recenterKey);
@@ -112,6 +115,13 @@ void LoadConfig(const char* ini)
     c.gripUp             = IniFloat(ini, "GripUp",             c.gripUp);
     c.calibKey           = IniInt  (ini, "CalibrateKey",       c.calibKey);
     c.haptics            = IniBool (ini, "Haptics",            c.haptics);
+    c.hapticJump         = IniBool (ini, "HapticJump",         c.hapticJump);
+    c.hapticHits         = IniBool (ini, "HapticHits",         c.hapticHits);
+    c.hapticExplosions   = IniBool (ini, "HapticExplosions",   c.hapticExplosions);
+    c.hapticFootsteps    = IniBool (ini, "HapticFootsteps",    c.hapticFootsteps);
+    c.hapticStrength     = IniFloat(ini, "HapticStrength",     c.hapticStrength);
+    if (!(c.hapticStrength >= 0.0f)) c.hapticStrength = 1.0f;
+    if (c.hapticStrength > 2.0f) c.hapticStrength = 2.0f;
     c.moveSpeed          = IniFloat(ini, "MoveSpeed",          c.moveSpeed);
     c.crosshair          = IniBool (ini, "Crosshair",          c.crosshair);
     c.hideGameCrosshair  = IniBool (ini, "HideGameCrosshair",  c.hideGameCrosshair);
@@ -137,6 +147,7 @@ void LoadConfig(const char* ini)
     c.commandoGloves     = IniBool (ini, "CommandoGloves",     c.commandoGloves);
     c.hideFrameFx        = IniBool (ini, "HideFrameFx",        c.hideFrameFx);
     c.screenTint         = IniBool (ini, "ScreenTint",         c.screenTint);
+    c.gameVisor          = IniBool (ini, "GameVisor",          c.gameVisor);
     c.nightVision        = IniBool (ini, "NightVision",        c.nightVision);
     c.nightVisionVisor   = IniBool (ini, "NightVisionVisor",   c.nightVisionVisor);
     c.nightVisionGrain   = IniFloat(ini, "NightVisionGrain",   c.nightVisionGrain);
@@ -296,8 +307,11 @@ void LoadConfig(const char* ini)
     g_cfg = c;
     Log("Config: Enabled=%d Stereo=%d Positional=%d UseGamePitch=%d InvertRoll=%d WorldScale=%.2f IPDScale=%.2f ViewTrim=%.3f GameFOV=%.1f ForceFOV=%.1f",
         c.enabled, c.stereoMode, c.positionalTracking, c.useGamePitch, c.invertRoll, c.worldScale, c.ipdScale, c.viewTrim, c.gameFov, c.forceFov);
-    Log("Config: MultiThreaded=%d GpuFrameSharing=%d%s LockToRefresh=%d ScreenPace=%d", c.multiThread, c.gpuShare, c.gpuShareWait ? " (with CPU waits)" : "",
-        c.lockToRefresh, c.screenPace);
+    Log("Config: MultiThreaded=%d GpuFrameSharing=%d%s LockToRefresh=%d ScreenPace=%d RenderScale=%.2f ExactProjection=%d", c.multiThread, c.gpuShare,
+        c.gpuShareWait ? " (with CPU waits)" : "", c.lockToRefresh, c.screenPace, c.renderScale, c.exactProjection);
+    if (fabsf(c.worldScale - 95.0f) > 1.0f)
+        Log("Config: WARNING - Head & hand scale (WorldScale) is %.1f, not 95: your hands and the guns won't line up with your aim "
+            "(\"Restore recommended view settings\" in the RCVR menu puts it back)", c.worldScale);
     if (c.weaponMenuKey == VK_OEM_MINUS) {      // the game binds - to ShrinkHUD out of the box: it would shrink the HUD too
         char userIni[MAX_PATH]; snprintf(userIni, sizeof(userIni), "%s", ini);
         char* sl = strrchr(userIni, '\\'); if (sl) sl[1] = 0;
@@ -332,6 +346,8 @@ bool        g_devEx = false;        // the game's device is a 9Ex one: managed r
 static HWND g_gameWnd = nullptr;    // the window the game draws into (the laser pointer puts the Windows cursor on it)
 HWND RCVR_GameWindow() { return g_gameWnd; }
 RcvrExStats g_rcvrEx = {};
+RcvrVbb     g_rcvrVbb;              // Headset resolution: the picture the game draws into instead of its back buffer (rcvr_ex.h)
+static IDirect3DDevice9* g_vbbDev = nullptr;   // the device it belongs to
 
 // On a 9Ex device: the GPU texture is made first (so a failure shows here, as a managed one's would), and a
 // system-memory texture to fill is handed out with the GPU one hanging off it; RCVR_TextureFilled swaps them.
@@ -668,6 +684,79 @@ static HRESULT DrawRHWFromBuffers(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT
     vb->Release();
     return hr;
 }
+// ---- Headset resolution (rcvr_ex.h): one of the game's screen-pixel (pretransformed) draws into the bigger picture,
+// drawn again with its positions in the picture's pixels. Called by d3d8to9 for the game's draws only - RCVR's own are
+// in the picture's pixels already. Drawn from memory (*UP), so it goes on through the hooks above as the HUD's draws do.
+static uint8_t* VbbBuf(int which, size_t n)          // (its own buffers: the HUD's redraw above uses TempBuf on the copy)
+{
+    static uint8_t* buf[2] = {}; static size_t cap[2] = {};
+    if (n > cap[which]) { free(buf[which]); cap[which] = n * 2; buf[which] = (uint8_t*)malloc(cap[which]); if (!buf[which]) cap[which] = 0; }
+    return buf[which];
+}
+static void VbbScaleVerts(uint8_t* v, UINT count, UINT stride)
+{
+    for (UINT i = 0; i < count; ++i, v += stride) { float* p = (float*)v; p[0] = RcvrVbbX(p[0]); p[1] = RcvrVbbY(p[1]); }
+}
+bool RcvrVbbDraw(IDirect3DDevice9* dev, int kind, D3DPRIMITIVETYPE t, INT base, UINT minV, UINT numV, UINT start, UINT n,
+                 const void* idx, D3DFORMAT idxFmt, const void* verts, UINT stride, HRESULT* hr)
+{
+    if (!g_rcvrVbb.bb || dev != g_vbbDev || !hr) return false;
+    DWORD fvf = 0;
+    if (FAILED(dev->GetFVF(&fvf)) || (fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW) return false;
+    IDirect3DVertexShader9* vs = nullptr;
+    if (SUCCEEDED(dev->GetVertexShader(&vs)) && vs) { vs->Release(); return false; }
+    if (!RcvrVbbIsTarget(dev)) return false;                 // (an effect's own pass into a texture: as the game draws it)
+    if (kind >= 2) {                                         // from the game's memory
+        UINT count = kind == 2 ? VertsFor(t, n) : minV + numV;
+        if (!count || !verts || stride < 16) return false;
+        uint8_t* c = VbbBuf(0, (size_t)count * stride);
+        if (!c) return false;
+        memcpy(c, verts, (size_t)count * stride);
+        VbbScaleVerts(c, count, stride);
+        *hr = kind == 2 ? dev->DrawPrimitiveUP(t, n, c, stride) : dev->DrawIndexedPrimitiveUP(t, minV, numV, n, idx, idxFmt, c, stride);
+        return true;
+    }
+    // from the game's vertex (and index) buffer: read back, scaled, drawn from memory - then its buffers are put back
+    // (a draw from memory takes them off the device)
+    IDirect3DVertexBuffer9* vb = nullptr; UINT off = 0, vstride = 0;
+    if (FAILED(dev->GetStreamSource(0, &vb, &off, &vstride)) || !vb || vstride < 16) { if (vb) vb->Release(); return false; }
+    IDirect3DIndexBuffer9* ib = nullptr;
+    if (kind == 1 && (FAILED(dev->GetIndices(&ib)) || !ib)) { vb->Release(); return false; }
+    bool done = false;
+    const UINT firstV = kind == 1 ? (UINT)(base + (INT)minV) : start;
+    const UINT countV = kind == 1 ? numV : VertsFor(t, n);
+    void* vp = nullptr; bool vLocked = false;
+    if (countV && ReadBuffer(vb, off + firstV * vstride, countV * vstride, &vp, vLocked)) {
+        uint8_t* c = VbbBuf(0, (size_t)countV * vstride);
+        if (c) { memcpy(c, vp, (size_t)countV * vstride); VbbScaleVerts(c, countV, vstride); }
+        if (vLocked) vb->Unlock();
+        if (c && kind == 0) { *hr = dev->DrawPrimitiveUP(t, n, c, vstride); done = true; }
+        else if (c) {
+            D3DINDEXBUFFER_DESC id = {}; ib->GetDesc(&id);
+            const UINT isz = id.Format == D3DFMT_INDEX32 ? 4 : 2, ni = VertsFor(t, n);
+            void* ip = nullptr; bool iLocked = false;
+            if (ni && ReadBuffer(ib, start * isz, ni * isz, &ip, iLocked)) {
+                uint8_t* q = VbbBuf(1, (size_t)ni * isz);
+                if (q) {                                     // (indices count from base + minV in the copy)
+                    memcpy(q, ip, (size_t)ni * isz);
+                    if (isz == 2) { uint16_t* a = (uint16_t*)q; for (UINT i = 0; i < ni; ++i) a[i] = (uint16_t)(a[i] - minV); }
+                    else          { uint32_t* a = (uint32_t*)q; for (UINT i = 0; i < ni; ++i) a[i] -= minV; }
+                }
+                if (iLocked) ib->Unlock();
+                if (q) { *hr = dev->DrawIndexedPrimitiveUP(t, 0, countV, n, q, id.Format, c, vstride); done = true; }
+            }
+        }
+    }
+    if (done) { dev->SetStreamSource(0, vb, off, vstride); if (ib) dev->SetIndices(ib); }
+    else {
+        static int logs = 0;
+        if (logs < 3) { ++logs; Log("Headset resolution: a screen-pixel draw from the game's buffers couldn't be read back - drawn at the game's size"); }
+    }
+    if (ib) ib->Release();
+    vb->Release();
+    return done;
+}
+
 static bool ModuleOnlyDraw();                 // (below) drawing one attachment module on its own
 static HRESULT STDMETHODCALLTYPE DrawP_Body(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, UINT start, UINT n)
 {
@@ -1274,9 +1363,182 @@ static Present_t      oPresent      = nullptr;
 static Reset_t        oReset        = nullptr;
 static CreateDevice_t oCreateDevice = nullptr;
 
+// ============================================================ Headset resolution (rcvr_ex.h)
+// The picture is made with the device and with each reset, at RenderScale times the back buffer's size (capped by the
+// card's largest render target, and at 8192), with a depth buffer of its own. The device's own back buffer and depth
+// buffer go back on before a reset. A new setting resets the device: the game is told once that it needs resetting
+// (d3d8to9's TestCooperativeLevel), and goes its own way about it, as when its resolution changes.
+typedef HRESULT (STDMETHODCALLTYPE* GetBackBuffer_t)(IDirect3DDevice9*, UINT, UINT, D3DBACKBUFFER_TYPE, IDirect3DSurface9**);
+static GetBackBuffer_t     oGetBackBuffer = nullptr;
+static IDirect3DSurface9*  g_vbbAutoDS = nullptr;       // the device's own depth buffer, while the picture's stands in
+static IDirect3DSurface9*  g_vbbRead[2] = {};           // the picture at the game's size: render target, system memory
+static float  g_vbbMade = 1.0f;                         // the setting the picture was made for
+static float  g_vbbSeen = 1.0f;                         // the setting as last seen, and when it changed
+static double g_vbbSeenMs = 0.0;
+static bool   g_vbbLinear = true;                       // filtered copies (off if the card refuses them)
+static bool   g_vbbAwaiting = false;                    // a reset asked for, not come yet
+static float  g_vbbApplied = -1.0f;                     // the setting the game's device was last made / reset at
+static bool   g_vbbMissed = false;                      // the game didn't reset for the setting asked last (next start)
+template <class T> static void VbbRel(T*& p) { if (p) { p->Release(); p = nullptr; } }
+static IDirect3DSurface9* RealBackBuffer(IDirect3DDevice9* dev)
+{
+    IDirect3DSurface9* bb = nullptr;
+    HRESULT hr = oGetBackBuffer ? oGetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb) : dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+    return SUCCEEDED(hr) ? bb : nullptr;
+}
+static HRESULT STDMETHODCALLTYPE hkGetBackBuffer(IDirect3DDevice9* dev, UINT sc, UINT i, D3DBACKBUFFER_TYPE t, IDirect3DSurface9** out)
+{
+    if (out && sc == 0 && i == 0 && g_rcvrVbb.bb && dev == g_vbbDev) { g_rcvrVbb.bb->AddRef(); *out = g_rcvrVbb.bb; return D3D_OK; }
+    return oGetBackBuffer(dev, sc, i, t, out);
+}
+static UINT g_vbbMax = 8192;                            // the largest picture: the card's largest render target, and 8192
+static void VbbSize(float s, UINT gw, UINT gh, UINT& w, UINT& h)
+{
+    if (!(s >= 1.0f)) s = 1.0f;
+    float fw = (float)gw * s, fh = (float)gh * s;
+    const float k = fminf(1.0f, fminf((float)g_vbbMax / fw, (float)g_vbbMax / fh));
+    w = (UINT)(fw * k) & ~1u; h = (UINT)(fh * k) & ~1u;     // (even sizes: video decoders want them)
+    if (w < gw) w = gw;
+    if (h < gh) h = gh;
+}
+bool RCVR_RenderSize(float s, unsigned* w, unsigned* h)
+{
+    if (!g_rcvrVbb.gw || !g_rcvrVbb.gh || !w || !h) return false;
+    UINT a, b; VbbSize(s, g_rcvrVbb.gw, g_rcvrVbb.gh, a, b);
+    *w = a; *h = b;
+    return true;
+}
+// (menu.cpp) The size each eye is drawn at now, and how the setting stands: 0 in use, 1 about to be (the game's device
+// is being reset for it), 2 at the next start (the game didn't reset). False: the game hasn't made its device yet.
+bool RCVR_RenderSizeNow(unsigned* w, unsigned* h, int* state)
+{
+    if (!g_rcvrVbb.gw || !g_rcvrVbb.gh || !w || !h || !state) return false;
+    *w = g_rcvrVbb.bb ? g_rcvrVbb.w : g_rcvrVbb.gw;
+    *h = g_rcvrVbb.bb ? g_rcvrVbb.h : g_rcvrVbb.gh;
+    const float s = g_cfg.renderScale;
+    *state = fabsf(s - g_vbbApplied) < 0.001f ? 0 : (g_vbbMissed && fabsf(s - g_vbbMade) < 0.001f) ? 2 : 1;
+    return true;
+}
+static void VbbRelease(IDirect3DDevice9* dev)          // dev: its own back buffer and depth buffer put back on it first
+{
+    if (dev && dev == g_vbbDev && g_rcvrVbb.bb) {
+        IDirect3DSurface9* bb = RealBackBuffer(dev);
+        if (bb) { dev->SetRenderTarget(0, bb); bb->Release(); }
+        dev->SetDepthStencilSurface(g_vbbAutoDS);
+    }
+    VbbRel(g_vbbRead[0]); VbbRel(g_vbbRead[1]);
+    VbbRel(g_vbbAutoDS); VbbRel(g_rcvrVbb.ds); VbbRel(g_rcvrVbb.bb);
+    g_rcvrVbb.sx = g_rcvrVbb.sy = 1.0f; g_rcvrVbb.w = g_rcvrVbb.h = 0;
+}
+static void VbbCreate(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp)
+{
+    VbbRelease(nullptr);
+    g_vbbDev = dev;
+    IDirect3DSurface9* real = dev ? RealBackBuffer(dev) : nullptr;
+    if (!real) return;
+    D3DSURFACE_DESC d = {};
+    HRESULT hd = real->GetDesc(&d);
+    real->Release();
+    if (FAILED(hd) || !d.Width || !d.Height) return;
+    g_rcvrVbb.gw = d.Width; g_rcvrVbb.gh = d.Height;
+    const float s = g_cfg.renderScale;
+    g_vbbMade = g_vbbSeen = s;
+    g_vbbApplied = s; g_vbbMissed = false;                   // (the menu: this setting is the one in use)
+    if (s < 1.01f) return;                                   // 100%: the game draws into its own back buffer, as it always has
+    if (!VR_Ready()) { Log("Headset resolution %.0f%%: not used - VR isn't running", s * 100.0f); return; }
+    D3DCAPS9 caps = {};
+    if (SUCCEEDED(dev->GetDeviceCaps(&caps)) && caps.MaxTextureWidth && caps.MaxTextureHeight) {
+        g_vbbMax = caps.MaxTextureWidth < caps.MaxTextureHeight ? caps.MaxTextureWidth : caps.MaxTextureHeight;
+        if (g_vbbMax > 8192) g_vbbMax = 8192;
+    }
+    UINT w = 0, h = 0;
+    VbbSize(s, d.Width, d.Height, w, h);
+    if (w <= d.Width && h <= d.Height) return;
+    const bool lockable = pp && (pp->Flags & D3DPRESENTFLAG_LOCKABLE_BACKBUFFER) && d.MultiSampleType == D3DMULTISAMPLE_NONE;
+    IDirect3DSurface9* bb = nullptr; IDirect3DSurface9* ds = nullptr; IDirect3DSurface9* own = nullptr;
+    HRESULT hr = dev->CreateRenderTarget(w, h, d.Format, d.MultiSampleType, d.MultiSampleQuality, lockable, &bb, nullptr);
+    if (SUCCEEDED(hr) && pp && pp->EnableAutoDepthStencil) {
+        if (FAILED(dev->GetDepthStencilSurface(&own))) own = nullptr;
+        hr = dev->CreateDepthStencilSurface(w, h, pp->AutoDepthStencilFormat, d.MultiSampleType, d.MultiSampleQuality,
+                                            (pp->Flags & D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL) != 0, &ds, nullptr);
+    }
+    if (FAILED(hr) || !bb) {
+        Log("Headset resolution %.0f%%: a %ux%u picture couldn't be made (0x%08lX) - each eye stays at the game's own %ux%u",
+            s * 100.0f, w, h, hr, d.Width, d.Height);
+        VbbRel(bb); VbbRel(ds); VbbRel(own);
+        return;
+    }
+    dev->SetRenderTarget(0, bb);
+    if (ds) dev->SetDepthStencilSurface(ds);
+    g_rcvrVbb.bb = bb; g_rcvrVbb.ds = ds; g_vbbAutoDS = own;
+    g_rcvrVbb.w = w; g_rcvrVbb.h = h;
+    g_rcvrVbb.sx = (float)w / (float)d.Width; g_rcvrVbb.sy = (float)h / (float)d.Height;
+    memset(&g_rcvrVbb.gameVp, 0, sizeof(g_rcvrVbb.gameVp)); memset(&g_rcvrVbb.setVp, 0, sizeof(g_rcvrVbb.setVp));
+    Log("Headset resolution %.0f%%: the game draws each eye at %ux%u (its own back buffer, the window's picture, is %ux%u)",
+        s * 100.0f, w, h, d.Width, d.Height);
+}
+// Before a frame goes to the window: the picture shrunk into the real back buffer.
+static void VbbToWindow(IDirect3DDevice9* dev)
+{
+    if (!g_rcvrVbb.bb || dev != g_vbbDev) return;
+    IDirect3DSurface9* bb = RealBackBuffer(dev);
+    if (!bb) return;
+    HRESULT hr = dev->StretchRect(g_rcvrVbb.bb, nullptr, bb, nullptr, g_vbbLinear ? D3DTEXF_LINEAR : D3DTEXF_NONE);
+    if (FAILED(hr) && g_vbbLinear) {
+        g_vbbLinear = false;
+        Log("Headset resolution: the card can't shrink the picture filtered (0x%08lX) - a plain copy to the window", hr);
+        dev->StretchRect(g_rcvrVbb.bb, nullptr, bb, nullptr, D3DTEXF_NONE);
+    }
+    bb->Release();
+}
+IDirect3DSurface9* RcvrVbbReadback(IDirect3DDevice9* dev)
+{
+    if (!g_rcvrVbb.bb || !dev || dev != g_vbbDev) return nullptr;
+    D3DSURFACE_DESC d = {};
+    if (FAILED(g_rcvrVbb.bb->GetDesc(&d))) return nullptr;
+    if (!g_vbbRead[0] && FAILED(dev->CreateRenderTarget(g_rcvrVbb.gw, g_rcvrVbb.gh, d.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &g_vbbRead[0], nullptr))) {
+        g_vbbRead[0] = nullptr; return nullptr;
+    }
+    if (!g_vbbRead[1] && FAILED(dev->CreateOffscreenPlainSurface(g_rcvrVbb.gw, g_rcvrVbb.gh, d.Format, D3DPOOL_SYSTEMMEM, &g_vbbRead[1], nullptr))) {
+        g_vbbRead[1] = nullptr; return nullptr;
+    }
+    if (FAILED(dev->StretchRect(g_rcvrVbb.bb, nullptr, g_vbbRead[0], nullptr, g_vbbLinear ? D3DTEXF_LINEAR : D3DTEXF_NONE))) return nullptr;
+    if (FAILED(dev->GetRenderTargetData(g_vbbRead[0], g_vbbRead[1]))) return nullptr;
+    return g_vbbRead[1];
+}
+// Each frame: a changed setting, once it has stayed put for 0.7 s (the slider is held through several), resets the device.
+static void VbbWatch()
+{
+    static LONG unscaledSeen = 0;
+    if (g_rcvrVbb.unscaled != unscaledSeen && unscaledSeen < 3) {
+        unscaledSeen = g_rcvrVbb.unscaled;
+        Log("Headset resolution: the game copied a picture from memory into its back buffer (%ld so far) - it can't be scaled, "
+            "so it shows at the game's size in the top left corner", (long)unscaledSeen);
+    }
+    if (g_vbbAwaiting && !g_rcvrVbb.wantReset) {             // (d3d8to9 stopped asking after 2 s: the game didn't reset)
+        g_vbbAwaiting = false;
+        g_vbbMissed = true;
+        Log("Headset resolution: the game didn't reset its graphics device - the new size applies when the game next starts, "
+            "or when its resolution changes");
+    }
+    const float s = g_cfg.renderScale;
+    const double now = VR_NowMs();
+    if (s != g_vbbSeen) { g_vbbSeen = s; g_vbbSeenMs = now; return; }
+    if (s == g_vbbMade || now - g_vbbSeenMs < 700.0 || !g_vbbDev || !VR_Ready()) return;
+    g_vbbMade = s;
+    g_vbbMissed = false;
+    if (g_rcvrVbb.wantReset) return;
+    g_rcvrVbb.wantResetAt = 0;
+    g_vbbAwaiting = true;
+    InterlockedExchange(&g_rcvrVbb.wantReset, 1);
+    Log("Headset resolution %.0f%%: the game's device is reset to draw at the new size", s * 100.0f);
+}
+
 static HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* dev, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty)
 {
     if (!VR_OnPresent(dev)) return D3D_OK;   // dual rendering: first eye is captured, not shown
+    VbbToWindow(dev);                        // (Headset resolution: the picture into the window's back buffer)
+    VbbWatch();
     double t0 = VR_NowMs();
     HRESULT hr = oPresent(dev, src, dst, wnd, dirty);
     VR_FrameTime(FT_PRESENT, VR_NowMs() - t0);                                     // (the hitch log)
@@ -1293,9 +1555,11 @@ static HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* dev, const RECT* sr
 static HRESULT STDMETHODCALLTYPE hkReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp)
 {
     VR_OnDeviceReset();   // our D3DPOOL_DEFAULT surfaces must be gone or Reset fails
+    VbbRelease(dev);      // (and the Headset resolution picture: the device's own back buffer and depth buffer go back on)
     HRESULT hr = oReset(dev, pp);
     if (SUCCEEDED(hr)) RCVR_SetC95(g_c95);
     Log("Device Reset -> 0x%08lX (%ux%u)", hr, pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0);
+    if (SUCCEEDED(hr)) { g_rcvrVbb.wantReset = 0; g_rcvrVbb.wantResetAt = 0; g_vbbAwaiting = false; VbbCreate(dev, pp); }
     return hr;
 }
 
@@ -1304,6 +1568,7 @@ static HRESULT STDMETHODCALLTYPE hkCreateDevice(IDirect3D9* d3d, UINT adapter, D
 {
     static bool inner = false;            // a plain device made from in here (below) through the same hooked vtable
     if (inner) return oCreateDevice(d3d, adapter, type, wnd, flags, pp, out);
+    VbbRelease(nullptr); g_vbbDev = nullptr;   // (a Headset resolution picture of an earlier device: let go)
     static int kind = -1;                 // decided with the first device, kept for any later one: 1 9Ex, 0 plain
     HRESULT hr = E_FAIL;
     bool made = false;
@@ -1388,6 +1653,8 @@ static HRESULT STDMETHODCALLTYPE hkCreateDevice(IDirect3D9* d3d, UINT adapter, D
         g_c95dev = *out; RCVR_SetC95(g_c95);
         VR_OnDeviceCreated(*out);
         VR_Init();
+        void* gb = PatchVtable(*out, 18, (void*)hkGetBackBuffer); if (gb) oGetBackBuffer = (GetBackBuffer_t)gb;
+        if (oGetBackBuffer) VbbCreate(*out, pp);            // (Headset resolution: after VR_Init - only with VR running)
     }
     return hr;
 }

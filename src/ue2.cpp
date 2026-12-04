@@ -66,7 +66,7 @@ int  UE2_PropOffsetIn(const char* cls, const char* name);
 int  UE2_PropOffset(const char* name);
 bool Motion_HideOverlayActor(void* actor);
 bool Motion_HideActionArms(void* actor, const char* cls);
-enum FnKind : uint8_t { FN_UNKNOWN = 0, FN_OTHER, FN_CALCVIEW, FN_HUDPRERENDER, FN_DRAWMENU, FN_PLAYERTICK, FN_MELEEHIT, FN_POSTRENDER };
+enum FnKind : uint8_t { FN_UNKNOWN = 0, FN_OTHER, FN_CALCVIEW, FN_HUDPRERENDER, FN_DRAWMENU, FN_PLAYERTICK, FN_MELEEHIT, FN_POSTRENDER, FN_KEYEVENT };
 
 struct FnCacheEntry { UObjectPtr fn; FnKind kind; };
 static FnCacheEntry g_fnCache[4096];
@@ -89,6 +89,7 @@ static FnKind Classify(UObjectPtr fn)
         else if (strcmp(name, "PlayerTick") == 0) k = FN_PLAYERTICK;
         else if (strcmp(name, "DoMeleeAttack") == 0) k = FN_MELEEHIT;
         else if (strcmp(name, "PostRender") == 0) k = FN_POSTRENDER;          // the HUD (not drawn into the scope's view)
+        else if (strcmp(name, "KeyEvent") == 0) k = FN_KEYEVENT;              // a key or click to the console (the menus' mouse)
         else if (strcmp(name, "PreRender") == 0 && pGetFullName) {
             char buf[512] = {};
             const char* full = pGetFullName(fn, nullptr, buf);
@@ -195,6 +196,14 @@ static int ReadPropOffsets(const char* pathA, const char* pathB, int expectedGap
 // camera right after PlayerCalcView. The scope's view is drawn with a narrow one (set around that one Draw).
 static void* g_viewPC = nullptr;
 static void* g_focusMenu = nullptr;            // the game's menu that last drew with the focus (DrawMenu) - the laser pointer
+static DWORD g_focusMenuTick = 0;              // when it last drew with the focus
+static void* g_visorHud = nullptr;             // the HUD actor - the game's 3D visor (CTHUD.PreRender's): hkActorScene
+static float g_lzX = 0.0f, g_lzY = 0.0f;       // the laser's dot on the game's picture (its pixels), while it has the mouse...
+static DWORD g_lzMs = 0;                       // ...and when it was last there
+static float g_cvOrg[2] = { 0.0f, 0.0f };      // the canvas the focused menu last drew on: where it starts on the picture
+static float g_cvClip[2] = { 0.0f, 0.0f };     //   and its size (a menu's MouseX / MouseY count from its start)
+static void MenuMouseBeforeDraw(void* menu, void* parms);   // (below, with the laser's mouse)
+static void MenuMouseBeforeKey(void* parms);
 static void* g_drawViewport = nullptr;         // the viewport the game draws (UGameEngine::Draw)
 static float g_cullFov = 85.0f;                 // the view angle the engine's actor cull checks use (see PatchCullDistance)
 static bool  g_cullPatched = false;
@@ -276,8 +285,51 @@ void UE2_TurretWatch(void* pawn)
 }
 unsigned UE2_TurretShots() { return g_tuShots; }
 
+// Explosions (motion.cpp Motion_Explosion: felt in your hands, by how near they are): each actor the game spawns whose
+// class is an explosion's effect - the game's are Emitters named ...Explo... (Explosion_Med, Grenade_ThermDet_Explo_Ground,
+// DeathExplode_BDroid...) or ...Blast... (SonicBlast; not ...Blaster...) - at its place, as its PreBeginPlay comes. Their
+// trails, glows, debris and the far-off copies (..._Dist, ...Distant) aren't. Size from the name: small 1, 2, large 3.
+void Motion_Explosion(const FVector& at, int size);
+static bool IsEmitter(void* obj);                                  // (below: its class is Engine.Emitter's or a subclass)
+static void ExplosionWatch(UObjectPtr self)
+{
+    static void* cls[160]; static signed char kind[160]; static int n = 0; static unsigned gen = 0;
+    if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); n = 0; }      // (classes reloaded at a level change: looked at again)
+    void* c = *(void**)((uint8_t*)self + 0x24);
+    int k = -1;
+    for (int i = 0; i < n; ++i) if (cls[i] == c) { k = kind[i]; break; }
+    if (k < 0) {
+        char cn[96] = "", lc[96] = "";
+        if (!UE2_ClassName(self, cn, sizeof(cn))) return;
+        for (int i = 0; cn[i] && i < 95; ++i) lc[i] = (char)tolower((unsigned char)cn[i]);
+        k = 0;
+        // (an Emitter: not the grenade itself - CTProjExplosive, a projectile - nor an explosive barrel standing there)
+        if ((strstr(lc, "explo") || (strstr(lc, "blast") && !strstr(lc, "blaster"))) && IsEmitter(self)) {
+            k = 2;
+            if (strstr(lc, "lrg") || strstr(lc, "large") || strstr(lc, "bunker") || strstr(lc, "ship") || strstr(lc, "bomb") ||
+                strstr(lc, "fuel") || strstr(lc, "bridge") || strstr(lc, "landingpad") || strstr(lc, "fireball")) k = 3;
+            else if (strstr(lc, "sml") || strstr(lc, "small") || strstr(lc, "spark") || strstr(lc, "holo") || strstr(lc, "spotlight") ||
+                     strstr(lc, "heatlamp") || strstr(lc, "electric") || strstr(lc, "panel")) k = 1;
+            if (strstr(lc, "ribbon") || strstr(lc, "glow") || strstr(lc, "trail") || strstr(lc, "debris") || strstr(lc, "dist")) k = 0;
+            static int logs = 0;
+            if (logs++ < 24) Log("Explosions: %s %s", cn, k ? (k == 3 ? "- a large one, felt in your hands" : k == 1 ? "- a small one, felt in your hands"
+                                                                   : "- felt in your hands") : "- left out (a trail, glow, debris or a far-off one)");
+        }
+        if (n < 160) { cls[n] = c; kind[n] = (signed char)k; ++n; }
+    }
+    if (k <= 0 || g_offLocation < 0 || IsBadReadPtr((uint8_t*)self + g_offLocation, 12)) return;
+    Motion_Explosion(*(const FVector*)((uint8_t*)self + g_offLocation), k);
+}
+
 static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr func, void* parms, void* result)
 {
+    if (g_nmPreBegin >= 0) {                                       // (every event comes through here: the cheap test first)
+        if (func && self && *(int*)((uint8_t*)func + 0x20) == g_nmPreBegin && g_cfg.haptics && g_cfg.hapticExplosions && VR_Ready())
+            ExplosionWatch(self);
+    } else if (pFNameCtor && g_cfg.hapticExplosions && VR_Ready()) {
+        static bool asked = false;                                 // (its name, once the game is up)
+        if (!asked) { asked = true; pFNameCtor(&g_nmPreBegin, nullptr, "PreBeginPlay", 1); }
+    }
     if (g_tuShotPawn && func && self && *(int*)((uint8_t*)func + 0x20) == g_nmPreBegin &&
         !IsBadReadPtr((uint8_t*)self + g_offInstig, 4) && *(void**)((uint8_t*)self + g_offInstig) == g_tuShotPawn) {
         char cn[96] = "";
@@ -300,6 +352,8 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
     if (kind == FN_PLAYERTICK && g_cfg.showBody) BodySkin();          // (the body's armour loaded in the game tick, not in its draw)
     if (kind == FN_MELEEHIT && Motion_OnGameMeleeHit(self)) return;   // our physical strike already landed this one
     if (kind == FN_POSTRENDER && VR_ScopePass()) return;              // the scope's view: no HUD in it
+    if (kind == FN_DRAWMENU && parms) MenuMouseBeforeDraw(self, parms);   // (the laser: the menu's arrow under the dot)
+    if (kind == FN_KEYEVENT && parms) MenuMouseBeforeKey(parms);          // (...and a click where the dot is)
     oProcessEvent(self, edx, func, parms, result);
     if (kind == FN_OTHER) return;
 
@@ -376,12 +430,15 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
     }
     case FN_HUDPRERENDER: {
         // CTHUD.PreRender places the 3D helmet HUD from a *script* call to PlayerCalcView,
-        // which never passes through ProcessEvent, so it follows the body. Snap it to the head.
+        // which never passes through ProcessEvent, so it follows the body. Snap it to the head - with the game's own
+        // helmet visor in VR (GameVisor=1) to the eye being drawn: put at the point between your eyes, a few
+        // centimetres in front of them, each eye saw it well off to its side and the HUD on it doubled.
         Motion_SetHudActor(self);
+        g_visorHud = self;
         if (VR_InScreenMode() || !VR_IsActive()) break;
         if (g_offLocation < 0) { FindHudOffsets(self); if (g_offLocation < 0) break; }
         FVector loc; FRotator rot;
-        if (VR_GetHeadView(loc, rot)) {
+        if (g_cfg.gameVisor ? VR_GetEyeView(loc, rot) : VR_GetHeadView(loc, rot)) {
             *(FVector*) ((uint8_t*)self + g_offLocation) = loc;
             *(FRotator*)((uint8_t*)self + g_offRotation) = rot;
         }
@@ -393,6 +450,7 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
         bool hasFocus = (((uint32_t*)parms)[1] & 1) != 0;
         if (hasFocus) {
             VR_NoteMenu();
+            g_focusMenuTick = GetTickCount();
             if (self != g_focusMenu) {
                 g_focusMenu = self;
                 static int logs = 0;
@@ -2702,6 +2760,8 @@ static void __fastcall hkDrawActor(void* canvas, void* edx, void* actor, int wir
 // matrix at +0x60 (2/W ... -2/H, centre in the translation row). World-anchored labels (squad
 // names over their heads, target brackets, marker icons) are drawn elsewhere and stay put.
 static int      g_hudScope = 0;        // inside UHelmet::DrawHUD (or the subtitles)
+static bool     g_visorPass = false;   // this view's HUD goes onto the game's own 3D visor (GameVisor=1, its option on): as
+                                       // the game lays it out - the visor is drawn at its own size (hkActorScene)
 static int      g_hudFxScope = 0;      // inside the visor effects (rain, splats): leave alone
 static int      g_genDepth = 0;        // nesting of canvas calls (only the outermost moves vertices)
 static unsigned g_canvasFlushes = 0;   // FCanvasUtil::Flush calls (the vertex list restarts at 0)
@@ -2719,6 +2779,16 @@ static void HudMoveVerts(void* cu, int start)
     float cx = -M[12] / m00, cy = -M[13] / m11;            // pixel that lands on the screen centre
     if (!(cx > 0.2f * W && cx < 0.8f * W)) cx = 0.5f * W;
     if (!(cy > 0.2f * H && cy < 0.8f * H)) cy = 0.5f * H;
+    if (g_visorPass) {                                       // the HUD drawn onto the game's visor: its own layout
+        IDirect3DDevice9* dev = VR_Device();                 // (into the frame effects' texture - not the screen: a level
+        IDirect3DSurface9* rt = nullptr; IDirect3DSurface9* bb = nullptr;   //  or a moment without the visor draws it flat)
+        bool offscreen = false;
+        if (dev && SUCCEEDED(dev->GetRenderTarget(0, &rt)) && rt) {
+            if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) { offscreen = rt != bb; bb->Release(); }
+            rt->Release();
+        }
+        if (offscreen) return;
+    }
     float sx, sy, dy;
     if (!VR_HudCanvasMap(W, H, sx, sy, dy)) return;
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
@@ -2788,11 +2858,189 @@ static void __fastcall hkHelmetFX(void* self, void* edx, void* vp, void* ri)
 // theirs)? Asked as AccumulateWorkingTarget comes. Those passes are left out while RCVR draws the low-light look
 // (with nothing drawn off-screen they'd only draw their empty textures over it).
 static HelmetDraw_t oDrawHelmet = nullptr, oSetWorkingTarget = nullptr, oAccumulateWT = nullptr, oMipWT = nullptr, oDrawAccum = nullptr;
+static void VisorPutBack();
 static void __fastcall hkDrawHelmet(void* self, void* edx, void* vp, void* ri)
 {
     if (!VR_ScopePass()) { NightVision_NoteHelmet(self); NightVision_BeforeHelmet(VR_Device()); }
     oDrawHelmet(self, edx, vp, ri);
+    VisorPutBack();                                                // (the menus drawn after it see the player's own setting)
 }
+
+// ---- the game's Visor option (PlayerController.bVisor). With it on, the game draws its HUD into a texture and shows it
+// on a 3D helmet visor a few centimetres in front of the camera - placed for one point between your eyes, so each eye
+// sees it well off to its side: the HUD doubled ("USE BACTA TO HEAL" twice). GameVisor=1 (the default since v147) keeps
+// the option and puts that visor in front of each eye instead (FN_HUDPRERENDER, hkActorScene). With GameVisor=0 the option
+// is set aside while the game draws its view (FPlayerSceneNode::Render, which decides there whether to draw the HUD into
+// that texture) until its helmet is drawn (UHelmet::DrawHelmet, which picks the 3D visor or the plain HUD): the game
+// takes the path it takes with the option off - the HUD drawn flat, which RCVR fits into the middle of the view. It's
+// put back straight after, so the menus drawn after the helmet, the game's scripts and its saved settings all keep the
+// player's own choice.
+static UObjectPtr FindClassObj(const char* cls);
+static bool IsA(void* obj, void* cls);
+bool UE2_BoolProp(const char* cls, const char* name, int& off, uint32_t& mask);
+static int       g_visorOff = -2;          // the bool's dword: -2 not looked for yet, -1 not found
+static uint32_t  g_visorMask = 0;
+static uint32_t* g_visorSet[2] = {};       // the bools set aside for this view (the controller, its HUD's owner)
+static void VisorSetAside(void* viewport)
+{
+    g_visorPass = false;
+    if (!VR_Ready() || !viewport || IsBadReadPtr(viewport, 0x34)) return;
+    if (g_visorOff == -2) {
+        static int tries = 0; static DWORD at = 0;
+        DWORD now = GetTickCount();
+        if (at && now - at < 3000) return;                         // (reflection not ready yet: again in a while)
+        at = now | 1;
+        int off = -1; uint32_t m = 0;
+        if (UE2_BoolProp("PlayerController", "bVisor", off, m)) { g_visorOff = off; g_visorMask = m; }
+        else if (++tries >= 10) { g_visorOff = -1; Log("Visor: PlayerController.bVisor not found - the game's Visor option is left as it is"); }
+        if (g_visorOff < 0) return;
+    }
+    if (g_visorOff < 0) return;
+    static UObjectPtr pcCls = nullptr;
+    static int offHud = -2, offOwner = -2;
+    if (!pcCls) pcCls = FindClassObj("PlayerController");
+    if (offHud == -2) offHud = UE2_PropOffsetIn("PlayerController", "myHUD");
+    if (offOwner == -2) offOwner = UE2_PropOffsetIn("HUD", "PlayerOwner");
+    void* who[2] = { *(void**)((uint8_t*)viewport + 0x30), nullptr };   // UViewport::Actor: the player's controller
+    if (who[0] && LooksLikeUObject(who[0]) && offHud > 0 && offOwner > 0) {
+        void* hud = *(void**)((uint8_t*)who[0] + offHud);           // ...and the one its HUD draws for (DrawHelmet asks that one)
+        if (hud && LooksLikeUObject(hud)) { void* o = *(void**)((uint8_t*)hud + offOwner); if (o != who[0]) who[1] = o; }
+    }
+    for (int i = 0; i < 2; ++i) {
+        void* o = who[i];
+        if (!o || !LooksLikeUObject(o) || (pcCls && !IsA(o, pcCls))) continue;
+        uint32_t* p = (uint32_t*)((uint8_t*)o + g_visorOff);
+        if (!(*p & g_visorMask)) continue;
+        if (g_cfg.gameVisor) {                                     // kept: the game's own visor, in front of each eye
+            if (!g_visorPass) {
+                static bool said = false;
+                if (!said) { said = true; Log("Visor: the game's Visor option is on and kept (GameVisor=1) - its 3D visor is put in front "
+                                              "of each eye, drawn at the headset view's own field, its HUD as the game lays it out"); }
+            }
+            g_visorPass = true;
+            continue;
+        }
+        *p &= ~g_visorMask;
+        g_visorSet[i] = p;
+        static bool said = false;
+        if (!said) { said = true; Log("Visor: the game's Visor option is on, but \"Game's helmet visor\" is off in the RCVR menu (GameVisor=0) - "
+                                      "its HUD is drawn flat in the middle of your view instead of on its 3D visor; the option itself is "
+                                      "left as you set it"); }
+    }
+}
+static void VisorPutBack()
+{
+    for (auto& p : g_visorSet) if (p) { *p |= g_visorMask; p = nullptr; }
+}
+typedef void (__fastcall* SceneRender_t)(void* self, void* edx, void* ri);
+static SceneRender_t oPlayerScene = nullptr;
+static int g_sceneDepth = 0;
+static void __fastcall hkPlayerScene(void* self, void* edx, void* ri)
+{
+    bool outer = g_sceneDepth++ == 0;
+    if (outer && self && !IsBadReadPtr(self, 8)) VisorSetAside(*(void**)((uint8_t*)self + 4));   // (FSceneNode::Viewport)
+    oPlayerScene(self, edx, ri);
+    if (outer) { VisorPutBack(); g_visorPass = false; }            // (no helmet drawn this time: put back here)
+    --g_sceneDepth;
+}
+
+// ---- the game's 3D helmet visor's own view. UHelmet::DrawHelmet draws the visor (the HUD actor, its HUD on it) through
+// an FActorSceneNode of its own: the camera from PlayerCalcView (in VR the eye's), and a field of view of its own - the
+// game's, for a 4:3 screen (84 degrees: its HUD spread across it). The headset shows every picture the game draws as if
+// at the normal view's field (124 degrees or so): drawn at its own narrower one the visor came out twice its size, its
+// HUD pushed out to the edges of your view. Drawn at the normal view's field it shows at its own size, as the world round
+// it does. "HUD size" and "HUD height" size and raise it as they do the flat HUD: drawn at a wider field the visor shows
+// smaller, at a narrower one bigger - its HUD spread over HUD size degrees - and seen by a camera turned down by as much
+// it shows higher. (The HUD on it is left as the game lays it out: the visor and its HUD move as one.)
+typedef void* (__fastcall* ActorScene_t)(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
+                                         const FVector* loc, const FRotator* rot, float fov, int flag);
+static ActorScene_t oActorScene = nullptr;
+float VR_NormalFov();
+static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
+                                     const FVector* loc, const FRotator* rot, float fov, int flag)
+{
+    FRotator turned;
+    if (g_visorPass && actor && actor == g_visorHud && g_cfg.gameVisor && VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass()) {
+        const float kD2R = 3.14159265f / 180.0f;
+        float n = VR_NormalFov();
+        if (n > 30.0f && n < 170.0f && fov > 10.0f && fov < 170.0f) {
+            // its size: s times its own (its HUD over HUD size degrees, against the game's own field's)
+            float s = 1.0f, want = g_cfg.hudFov;                       // (HUD size 0: as the game lays it out - its own size)
+            if (want > 1.0f) {
+                if (want < 20.0f) want = 20.0f;
+                if (want > 150.0f) want = 150.0f;
+                s = tanf(want * 0.5f * kD2R) / tanf(fov * 0.5f * kD2R);
+            }
+            float f = 2.0f * atanf(tanf(n * 0.5f * kD2R) / s) / kD2R;
+            if (f < 20.0f) f = 20.0f;
+            if (f > 175.0f) f = 175.0f;
+            s = tanf(n * 0.5f * kD2R) / tanf(f * 0.5f * kD2R);            // (as drawn, after the limits)
+            // its height: the camera turned down about its own right axis, by what shows as HUD height at that size
+            float up = 0.0f;
+            if (rot && want > 1.0f && fabsf(g_cfg.hudUp) > 0.05f) {
+                float a = atanf(tanf(g_cfg.hudUp * kD2R) / s), c = cosf(a), sn = sinf(a);
+                Axes ax = RotAxes(*rot), t;
+                t.X = bsub(bmul(ax.X, c), bmul(ax.Z, sn));                 // (looking down by a: the visor shows higher)
+                t.Y = ax.Y;
+                t.Z = badd(bmul(ax.Z, c), bmul(ax.X, sn));
+                turned = AxesRotAny(t);
+                rot = &turned;
+                up = g_cfg.hudUp;
+            }
+            static float lastF = -1.0f, lastUp = 1e9f;
+            static int logs = 0;
+            if ((fabsf(f - lastF) > 0.05f || fabsf(up - lastUp) > 0.05f) && logs < 24) {
+                ++logs; lastF = f; lastUp = up;
+                if (want > 1.0f)
+                    Log("Visor: the game's 3D visor drawn at %.1f degrees - its HUD spread over %.0f degrees (HUD size; %.2f of its own size, "
+                        "which the headset view's %.1f gives - the game's own field %.1f), raised %+.0f degrees (HUD height)",
+                        f, want, s, n, fov, up);
+                else Log("Visor: the game's 3D visor drawn at the headset view's %.1f degrees (the game's own: %.1f) - at its own size "
+                         "(HUD size 0)", f, fov);
+            }
+            fov = f;
+        }
+    }
+    return oActorScene(self, edx, vp, rt, actor, camActor, loc, rot, fov, flag);
+}
+
+// ---- the frame effects' motion blur. They keep an accumulator: each picture is blended over the one before it
+// (UFrameFX::AccumulateWorkingTarget: by 255 less FrameFX.Blur, the controller's Blur and the vision mode's MotionBlur -
+// the low-light mode has some). In VR the picture before is the other eye's (or the scope's view), so anything near - the
+// gun in your hand - showed twice, a ghost of it beside it. In VR each picture replaces the one before: those three are
+// 0 for that pass, and put back after it.
+struct AccumNoBlur {
+    uint8_t* b1 = nullptr; uint8_t v1 = 0;     // FrameFX.Blur
+    uint8_t* b2 = nullptr; uint8_t v2 = 0;     // its VisionMode's MotionBlur
+    int*     b3 = nullptr; int     v3 = 0;     // PlayerController.Blur
+    AccumNoBlur(void* ffx, void* viewport)
+    {
+        if (!VR_Ready() || !ffx || !LooksLikeUObject(ffx)) return;
+        static int oBlur = -2, oVM = -2, oMB = -2, oPcBlur = -2;
+        static UObjectPtr pcCls = nullptr;
+        if (oBlur == -2) {
+            oBlur = UE2_PropOffsetIn("FrameFX", "Blur");       oVM = UE2_PropOffsetIn("FrameFX", "VisionMode");
+            oMB = UE2_PropOffsetIn("VisionMode", "MotionBlur"); oPcBlur = UE2_PropOffsetIn("PlayerController", "Blur");
+            pcCls = FindClassObj("PlayerController");
+        }
+        if (oBlur > 0) { b1 = (uint8_t*)ffx + oBlur; v1 = *b1; *b1 = 0; }
+        if (oVM > 0 && oMB > 0) {
+            void* vm = *(void**)((uint8_t*)ffx + oVM);
+            if (vm && LooksLikeUObject(vm)) { b2 = (uint8_t*)vm + oMB; v2 = *b2; *b2 = 0; }
+        }
+        if (oPcBlur > 0 && viewport && !IsBadReadPtr(viewport, 0x34)) {
+            void* pc = *(void**)((uint8_t*)viewport + 0x30);
+            if (pc && LooksLikeUObject(pc) && (!pcCls || IsA(pc, pcCls))) { b3 = (int*)((uint8_t*)pc + oPcBlur); v3 = *b3; *b3 = 0; }
+        }
+        static int logs = 0, l1 = 0, l2 = 0, l3 = 0;
+        if ((v1 || v2 || (v3 & 0xFF)) && (v1 != l1 || v2 != l2 || v3 != l3) && logs < 6) {
+            ++logs; l1 = v1; l2 = v2; l3 = v3;
+            Log("Frame effects: their motion blur left out in VR (FrameFX.Blur %d, the vision mode's MotionBlur %d, the controller's "
+                "Blur %d) - it blended each eye's picture with the other eye's", v1, v2, v3);
+        }
+    }
+    ~AccumNoBlur() { if (b1) *b1 = v1; if (b2) *b2 = v2; if (b3) *b3 = v3; }
+};
 static void __fastcall hkSetWorkingTarget(void* self, void* edx, void* vp, void* ri)
 {
     oSetWorkingTarget(self, edx, vp, ri);
@@ -2809,7 +3057,9 @@ static void __fastcall hkSetWorkingTarget(void* self, void* edx, void* vp, void*
 static void __fastcall hkAccumulateWT(void* self, void* edx, void* vp, void* ri)
 {
     if (!VR_ScopePass()) NightVision_FrameFxWorld();
-    if (!NightVision_SkipFrameFx()) oAccumulateWT(self, edx, vp, ri);
+    if (NightVision_SkipFrameFx()) return;
+    AccumNoBlur nb(self, vp);                                      // (each eye's picture on its own: see AccumNoBlur)
+    oAccumulateWT(self, edx, vp, ri);
 }
 static void __fastcall hkMipWT(void* self, void* edx, void* vp, void* ri)        { if (!NightVision_SkipFrameFx()) oMipWT(self, edx, vp, ri); }
 static void __fastcall hkDrawAccum(void* self, void* edx, void* vp, void* ri)    { if (!NightVision_SkipFrameFx()) oDrawAccum(self, edx, vp, ri); }
@@ -3611,6 +3861,16 @@ static bool IsA(void* obj, void* cls)                  // (obj a live object: it
     }
     return false;
 }
+// An Emitter (Engine.Emitter or one of its subclasses): the game's explosion effects are (ExplosionWatch).
+static bool IsEmitter(void* obj)
+{
+    static UObjectPtr em = nullptr;
+    if (!obj || !LooksLikeUObject(obj)) return false;
+    if (!em) em = FindClassObj("Emitter");
+    if (!em || !IsClassObj(em)) { em = nullptr; return false; }
+    if (g_offSuper == -2) { UE2_LearnClassClass(obj); LearnSuper(*(void**)((uint8_t*)obj + 0x24)); }
+    return g_offSuper >= 0 && IsA(obj, em);
+}
 struct MouseVar {
     void* cls; int offX, offY; bool isInt, windows;
     int norm;                       // -1 not yet looked, 0 pixels, 1 0..1 of the picture
@@ -3723,6 +3983,7 @@ static int MouseTargets(MouseVar& m, void** out)
 int UE2_SetMenuMouse(float bx, float by, float cx, float cy, unsigned bw, unsigned bh)
 {
     if (g_nmv < 0) FindMouseVars();
+    g_lzX = bx; g_lzY = by; g_lzMs = GetTickCount() | 1;
     int written = 0;
     for (int k = 0; k < g_nmv; ++k) {
         MouseVar& m = g_mv[k];
@@ -3740,12 +4001,273 @@ int UE2_SetMenuMouse(float bx, float by, float cx, float cy, unsigned bw, unsign
             }
             float x = m.windows ? cx : m.norm == 1 ? bx / (float)bw : bx;
             float y = m.windows ? cy : m.norm == 1 ? by / (float)bh : by;
+            if (!m.windows && m.norm != 1 && objs[j] == g_focusMenu) {          // (from its canvas's start, and on it)
+                x -= g_cvOrg[0]; y -= g_cvOrg[1];
+                if (g_cvClip[0] > 1.0f) { if (x < 0.0f) x = 0.0f; if (x > g_cvClip[0] - 1.0f) x = g_cvClip[0] - 1.0f; }
+                if (g_cvClip[1] > 1.0f) { if (y < 0.0f) y = 0.0f; if (y > g_cvClip[1] - 1.0f) y = g_cvClip[1] - 1.0f; }
+            }
             if (m.isInt) { *(int*)(o + m.offX) = (int)(x + 0.5f); *(int*)(o + m.offY) = (int)(y + 0.5f); }
             else { *(float*)(o + m.offX) = x; *(float*)(o + m.offY) = y; }
             ++written;
         }
     }
     return written;
+}
+
+// ---- the game's key bindings as it has them now (bindings.cpp). The input object (Engine.Input) keeps one string per
+// key - the command that key runs - one after another in the keys' order (its properties are named after the keys:
+// LeftMouse, RightMouse...), loaded from System\User.ini with the player's profile's own User.ini over it, and changed
+// there by the game's Controls menu.
+static void*    g_inCls = nullptr;
+static void*    g_inObj = nullptr;
+static int      g_inBase = -2;                 // offset of key 0's string: -2 not looked for yet, -1 unknown
+static unsigned g_inGen = 0;
+static DWORD    g_inScanAt = 0;
+static bool ReadAnsiFString(const uint8_t* p, char* out, int outLen)   // (8 bytes: data, count with the terminator)
+{
+    out[0] = 0;
+    if (IsBadReadPtr(p, 8)) return false;
+    const char* d = *(const char* const*)p;
+    int n = *(const int*)(p + 4) & 0x1FFFFFFF;
+    if (!d || n <= 0) return true;                                     // (an empty one)
+    if (n > 8192 || IsBadReadPtr(d, n)) return false;
+    int k = 0;
+    for (; k < n - 1 && k < outLen - 1 && d[k]; ++k) out[k] = d[k];
+    out[k] = 0;
+    return true;
+}
+static bool FindInputObj()
+{
+    if (g_inBase == -2) {
+        static int tries = 0; static DWORD at = 0;
+        if (!LearnPropSlot() || !pStaticFindObject || !g_objTable) {   // (the engine's reflection not ready: again in a while)
+            DWORD now = GetTickCount();
+            if (at && now - at < 5000) return false;
+            at = now | 1;
+            if (++tries >= 6) { g_inBase = -1; Log("Key bindings: no object table - the game's bindings can't be read"); }
+            return false;
+        }
+        g_inBase = -1;
+        int l = UE2_PropOffsetIn("Input", "LeftMouse"), r = UE2_PropOffsetIn("Input", "RightMouse"), m4 = UE2_PropOffsetIn("Input", "Mouse4");
+        if (l > 8 && r == l + 8 && m4 == l + (0xC1 - 1) * 8) g_inBase = l - 8;   // (8 bytes a string; Mouse4 is key 0xC1)
+        else { Log("Key bindings: the game's input object isn't laid out as expected (LeftMouse +0x%X, RightMouse +0x%X, Mouse4 +0x%X) - "
+                   "RCVR presses its own keys", l, r, m4); return false; }
+        for (int i = 0, n = g_objTable->num & 0x1FFFFFFF; !g_classClass && g_objTable->data && i < n && i < 4096; ++i)
+            UE2_LearnClassClass(g_objTable->data[i]);                  // (any live object: its class's class is Class)
+        g_inCls = g_classClass ? pStaticFindObject(g_classClass, (UObjectPtr)-1, "Input", 0) : nullptr;
+        if (!g_inCls || !IsClassObj(g_inCls)) { g_inCls = nullptr; g_inBase = -1; Log("Key bindings: the game's Input class not found"); return false; }
+        LearnSuper(g_inCls);
+    }
+    if (g_inBase < 0) return false;
+    if (g_inObj && (g_inGen != UE2_ObjectsGen()) && !LooksLikeUObject(g_inObj)) g_inObj = nullptr;
+    g_inGen = UE2_ObjectsGen();
+    if (g_inObj) return true;
+    DWORD now = GetTickCount();
+    if (g_inScanAt && now - g_inScanAt < 5000) return false;           // (not made yet: looked for again now and then)
+    g_inScanAt = now | 1;
+    void** d = g_objTable->data;
+    int n = g_objTable->num & 0x1FFFFFFF, found = 0;
+    for (int i = 0; i < n; ++i) {
+        void* o = d[i];
+        if (!o || o == g_inCls || !IsA(o, g_inCls)) continue;              // (the table's objects are live: no read checks)
+        if (IsBadReadPtr((uint8_t*)o + g_inBase, 0xFF * 8)) continue;
+        char b[64];
+        if (!ReadAnsiFString((uint8_t*)o + g_inBase + 8, b, sizeof(b))) continue;   // (its LeftMouse string must read)
+        if (!found++) g_inObj = o;
+    }
+    static int logs = 0;
+    if (g_inObj && logs++ < 4) {
+        char full[256] = "?";
+        if (pGetFullName) pGetFullName((UObjectPtr)g_inObj, nullptr, full);
+        Log("Key bindings: the game's input object %s (%d about), its keys' commands from +0x%X", full, found, g_inBase);
+    }
+    return g_inObj != nullptr;
+}
+// The command the game runs for key `ik` now ("" when the key has none). False while the game's input can't be read.
+bool UE2_KeyBinding(int ik, char* out, int outLen)
+{
+    if (outLen > 0) out[0] = 0;
+    if (ik <= 0 || ik > 0xFE || outLen < 2 || !FindInputObj()) return false;
+    return ReadAnsiFString((uint8_t*)g_inObj + g_inBase + ik * 8, out, outLen);
+}
+
+// ---- the laser as the game's mouse (laser.cpp). MouseX / MouseY under the dot put a click in the right place (a press
+// looks for the button under them: AMenuBase's mouse-down calls HandleMouseMove(false)), but a menu only draws its
+// arrow there, and only lights up the button under it as it moves, while it believes a mouse is in use: bShowMouseCursor
+// set and bHideMousecursor clear (AMenuBase::DrawMenu, XInterface). Driven by the controller as keys, the menus hide
+// it - so the arrow didn't follow the laser and nothing lit up under it. While the laser has the game's mouse, the menu
+// with the focus is told a mouse is in use (LastInputSource = IS_Mouse), its arrow is shown (where it has one: a menu
+// with bShowMouseCursor off has none, and one without its arrow's picture is left as it is - the game draws it without
+// a check), and the game's own AMenuBase::HandleMouseMove(true) - what a moved mouse calls - finds the button under the
+// dot whenever the dot moves. The stick on the menus hands them back to the keys: what RCVR changed is put back.
+typedef void (__fastcall* MenuMouseMove_t)(void* self, void* edx, int over);   // AMenuBase::HandleMouseMove(bool)
+static MenuMouseMove_t pMenuMouseMove = nullptr;
+static int      g_mmState = 0;                 // 0 not looked yet, 1 ready, -1 not available
+static void*    g_clsMenuBase = nullptr;
+static int      g_mmSrc = -1, g_mmBits = -1, g_mmAccept = -1, g_mmTex = -1, g_mmDel = -1;
+static uint32_t g_mmShow = 0, g_mmHide = 0, g_mmAcceptBit = 0, g_mmDelBit = 0;
+static void*    g_mmMenu = nullptr;            // the menu RCVR changed, and what it had before
+static int      g_mmSrcWas = -1;
+static bool     g_mmHid = false;
+static float    g_mmLastX = -1e9f, g_mmLastY = -1e9f;
+static DWORD    g_mmLastT = 0;
+static bool MenuGone(void* m)              // not a live menu of XInterface's kind, or closed (destroyed, not yet freed)
+{
+    if (!m || !LooksLikeUObject(m) || !IsA(m, g_clsMenuBase)) return true;
+    return g_mmDel > 0 && (*(uint32_t*)((uint8_t*)m + g_mmDel) & g_mmDelBit) != 0;
+}
+static bool MenuMouseReady()
+{
+    if (g_mmState) return g_mmState > 0;
+    if (!pStaticFindObject || !LearnPropSlot()) return false;                     // (not yet: tried again)
+    if (g_focusMenu && LooksLikeUObject(g_focusMenu)) { UE2_LearnClassClass(g_focusMenu); LearnSuper(*(void**)((uint8_t*)g_focusMenu + 0x24)); }
+    if (!g_classClass || g_offSuper == -2) return false;
+    g_mmState = -1;
+    if (g_offSuper < 0) { Log("Menus' mouse: the menus' classes can't be told apart - their buttons can't follow the laser (clicks still work)"); return false; }
+    HMODULE xi = GetModuleHandleA("XInterface.dll");
+    pMenuMouseMove = xi ? (MenuMouseMove_t)GetProcAddress(xi, "?HandleMouseMove@AMenuBase@@QAEX_N@Z") : nullptr;
+    g_clsMenuBase = FindClassObj("MenuBase");
+    auto in = [](int o) { return o >= 0x28 && o < 0x2000; };
+    g_mmSrc = UE2_PropOffsetIn("Menu", "LastInputSource");
+    if (!in(g_mmSrc)) g_mmSrc = -1;
+    int offShow = -1, offHide = -1;
+    if (UE2_BoolProp("Menu", "bShowMouseCursor", offShow, g_mmShow) && UE2_BoolProp("Menu", "bHideMousecursor", offHide, g_mmHide) &&
+        offShow == offHide && g_mmShow != g_mmHide) g_mmBits = offShow;
+    if (!UE2_BoolProp("MenuBase", "bAcceptInput", g_mmAccept, g_mmAcceptBit)) g_mmAccept = -1;
+    if (!UE2_BoolProp("Actor", "bDeleteMe", g_mmDel, g_mmDelBit)) g_mmDel = -1;     // (a menu closed this moment)
+    g_mmTex = UE2_PropOffsetIn("MenuBase", "MouseCursorTexture");
+    if (!in(g_mmTex)) g_mmTex = -1;
+    char full[512] = "?";
+    if (g_clsMenuBase && pGetFullName) pGetFullName(g_clsMenuBase, nullptr, full);
+    Log("Menus' mouse: the laser as the game's mouse - %s, its HandleMouseMove %s; LastInputSource %s, the arrow's switches %s, "
+        "bAcceptInput %s, its picture %s", g_clsMenuBase ? full : "MenuBase not found", pMenuMouseMove ? "found" : "NOT found",
+        g_mmSrc > 0 ? "found" : "not found", g_mmBits > 0 ? "found" : "not found", g_mmAccept > 0 ? "found" : "not found",
+        g_mmTex > 0 ? "found" : "not found");
+    if (!g_clsMenuBase || (!pMenuMouseMove && g_mmBits < 0)) { Log("Menus' mouse: their buttons can't follow the laser - clicks still work"); return false; }
+    g_mmState = 1;
+    return true;
+}
+// What RCVR changed on a menu put back - when the keys take the menus back, and on the menu before when another one
+// takes the focus (it's changed again if it gets the focus back while the laser still has the mouse).
+void UE2_MenuMouseRelease()
+{
+    void* m = g_mmMenu;
+    g_mmMenu = nullptr;
+    g_mmLastT = 0;
+    if (g_mmState > 0 && !MenuGone(m)) {
+        uint8_t* o = (uint8_t*)m;
+        if (g_mmHid && g_mmBits > 0) *(uint32_t*)(o + g_mmBits) |= g_mmHide;
+        if (g_mmSrcWas >= 0 && g_mmSrc > 0 && o[g_mmSrc] == 1) o[g_mmSrc] = (uint8_t)g_mmSrcWas;
+    }
+    g_mmHid = false; g_mmSrcWas = -1;
+}
+// Each frame the laser has the game's mouse, with the dot at x, y of the game's picture (MouseX / MouseY written just
+// before, UE2_SetMenuMouse). Returns MM_* bits (common.h) for the log.
+int UE2_MenuMouseOwn(float x, float y)
+{
+    if (!MenuMouseReady()) return 0;
+    void* m = g_focusMenu;
+    if (GetTickCount() - g_focusMenuTick > 300 || MenuGone(m)) return 0;
+    uint8_t* o = (uint8_t*)m;
+    int r = MM_MENU;
+    if (g_mmAccept > 0 && !(*(uint32_t*)(o + g_mmAccept) & g_mmAcceptBit)) return r | MM_BUSY;      // (not taking input now)
+    bool fresh = m != g_mmMenu;
+    if (fresh) { UE2_MenuMouseRelease(); g_mmMenu = m; }
+    if (g_mmSrc > 0 && o[g_mmSrc] != 1) {
+        if (g_mmSrcWas < 0) g_mmSrcWas = o[g_mmSrc];
+        o[g_mmSrc] = 1;                                                          // IS_Mouse
+        r |= MM_SOURCE;
+    }
+    if (g_mmBits > 0) {
+        uint32_t& b = *(uint32_t*)(o + g_mmBits);
+        if (!(b & g_mmShow)) r |= MM_NOARROW;
+        else if (b & g_mmHide) {
+            void* tex = g_mmTex > 0 ? *(void**)(o + g_mmTex) : nullptr;
+            if (tex && LooksLikeUObject(tex)) { b &= ~g_mmHide; g_mmHid = true; r |= MM_SHOWN; }
+            else r |= MM_NOARROW;
+        }
+    }
+    DWORD now = GetTickCount();
+    if (pMenuMouseMove && (fresh || fabsf(x - g_mmLastX) >= 0.5f || fabsf(y - g_mmLastY) >= 0.5f || now - g_mmLastT >= 250)) {
+        g_mmLastX = x; g_mmLastY = y; g_mmLastT = now | 1;
+        pMenuMouseMove(m, nullptr, 1);
+        r |= MM_HOVER;
+    }
+    if (fresh) {
+        static int logs = 0;
+        if (logs < 16) {
+            ++logs;
+            const char* cn = UE2_ObjName(*(void**)(o + 0x24));
+            Log("Menus' mouse: %s follows the laser - %s%s", cn ? cn : "the menu",
+                (r & MM_NOARROW) ? "it has no arrow of its own, so only its buttons light up under the dot" :
+                (r & MM_SHOWN) ? "its arrow shown (it was hidden)" : "its arrow already showing",
+                (r & MM_SOURCE) ? (g_mmSrcWas == 3 ? ", told the mouse is in use (it had the controller)" :
+                                   g_mmSrcWas == 2 ? ", told the mouse is in use (it had the keyboard)" : ", told the mouse is in use") : "");
+        }
+    }
+    return r;
+}
+
+// Just before the menu with the focus draws (DrawMenu): where its canvas starts on the picture and its size are noted -
+// its MouseX / MouseY count from that start, the laser's dot is on the picture - and while the laser has the game's
+// mouse, its MouseX / MouseY are put under the dot, so its arrow is drawn there and a click lands there. The game moves
+// them too, from the Windows cursor RCVR puts on its window; and RCVR wrote the dot's spot on the picture, not from the
+// canvas's start. Either way the arrow could sit away from the dot: its spot the game had then is logged (a few times).
+static int g_menuMX = -2, g_menuMY = -2;
+static bool MenuMouseOffsets()
+{
+    if (g_menuMX == -2) {
+        g_menuMX = UE2_PropOffsetIn("Menu", "MouseX"); g_menuMY = UE2_PropOffsetIn("Menu", "MouseY");
+        if (g_menuMX < 0x28 || g_menuMX > 0x2000 || g_menuMY != g_menuMX + 4) { g_menuMX = g_menuMY = -1; Log("Menus' mouse: Menu.MouseX / MouseY not found"); }
+    }
+    return g_menuMX > 0;
+}
+static bool MenuMouseLaser(void* menu)     // the laser has the game's mouse, on this menu, just now
+{
+    return g_lzMs && GetTickCount() - g_lzMs < 250 && g_mmState > 0 && menu && menu == g_mmMenu && !MenuGone(menu);
+}
+static void MenuMousePut(void* menu, const char* when)
+{
+    if (!MenuMouseOffsets()) return;
+    float* mx = (float*)((uint8_t*)menu + g_menuMX);
+    float* my = (float*)((uint8_t*)menu + g_menuMY);
+    float x = g_lzX - g_cvOrg[0], y = g_lzY - g_cvOrg[1];
+    if (g_cvClip[0] > 1.0f) { if (x < 0.0f) x = 0.0f; if (x > g_cvClip[0] - 1.0f) x = g_cvClip[0] - 1.0f; }
+    if (g_cvClip[1] > 1.0f) { if (y < 0.0f) y = 0.0f; if (y > g_cvClip[1] - 1.0f) y = g_cvClip[1] - 1.0f; }
+    const float dx = *mx - x, dy = *my - y;
+    if (dx * dx + dy * dy > 16.0f) {
+        static int logs = 0;
+        if (logs < 10) {
+            ++logs;
+            Log("Menus' mouse: %s the game had its arrow at %.0f, %.0f - put under the laser's dot, at %.0f, %.0f (its canvas from "
+                "%.0f, %.0f of the picture, %.0fx%.0f)", when, *mx, *my, x, y, g_cvOrg[0], g_cvOrg[1], g_cvClip[0], g_cvClip[1]);
+        }
+    }
+    *mx = x; *my = y;
+}
+static void MenuMouseBeforeDraw(void* menu, void* parms)
+{
+    if (!(((uint32_t*)parms)[1] & 1)) return;                        // (only the menu with the focus)
+    void* C = ((void**)parms)[0];
+    if (!C || IsBadReadPtr((uint8_t*)C + 52, 16)) return;
+    const float* cv = (const float*)((uint8_t*)C + 52);              // UCanvas: OrgX, OrgY, ClipX, ClipY
+    if (!(fabsf(cv[0]) < 20000.0f && fabsf(cv[1]) < 20000.0f && cv[2] > 1.0f && cv[2] < 20000.0f && cv[3] > 1.0f && cv[3] < 20000.0f)) return;
+    if (cv[0] != g_cvOrg[0] || cv[1] != g_cvOrg[1] || cv[2] != g_cvClip[0] || cv[3] != g_cvClip[1]) {
+        static int logs = 0;
+        if (logs < 6) { ++logs; Log("Menus: drawn on a canvas from %.0f, %.0f of the picture, %.0fx%.0f", cv[0], cv[1], cv[2], cv[3]); }
+        g_cvOrg[0] = cv[0]; g_cvOrg[1] = cv[1]; g_cvClip[0] = cv[2]; g_cvClip[1] = cv[3];
+    }
+    if (MenuMouseLaser(menu)) MenuMousePut(menu, "as it drew,");
+}
+// A key or click on its way to the console (KeyEvent - its Key and Action the first two bytes): a click of the left
+// button while the laser has the game's mouse lands where the dot is.
+static void MenuMouseBeforeKey(void* parms)
+{
+    const uint8_t* p = (const uint8_t*)parms;
+    if (p[0] != 0x01 || (p[1] != 1 && p[1] != 3)) return;            // IK_LeftMouse; IST_Press, IST_Release
+    void* m = g_focusMenu;
+    if (GetTickCount() - g_focusMenuTick > 300 || !MenuMouseLaser(m)) return;
+    MenuMousePut(m, "at a click,");
 }
 
 // Find an export by exact name, falling back to the first export whose name starts with `prefix`
@@ -3960,6 +4482,19 @@ bool UE2_InstallHooks()
                 else Log("UE2: night vision hook missing: %s", h.name);
             }
             Log("UE2: night vision hooks %d/%d", nn, nAll);
+        }
+        {   // the game's Visor option set aside while it draws its view (see VisorSetAside)
+            void* ps = (void*)GetProcAddress(engine, "?Render@FPlayerSceneNode@@UAEXPAVFRenderInterface@@@Z");
+            if (ps && MH_CreateHook(ps, (void*)hkPlayerScene, (void**)&oPlayerScene) == MH_OK && MH_EnableHook(ps) == MH_OK)
+                Log("UE2: FPlayerSceneNode::Render hooked at %p (with the game's Visor option on, its HUD is drawn flat in VR)", ps);
+            else
+                Log("UE2: FPlayerSceneNode::Render not hooked (%p) - with the game's Visor option on, its 3D visor is drawn as it is", ps);
+            void* as = FindExport(engine, "??0FActorSceneNode@@QAE@PAVUViewport@@PAVFRenderTarget@@PAVAActor@@2ABVFVector@@ABVFRotator@@MH@Z",
+                                  "??0FActorSceneNode@@QAE@PAV");
+            if (as && MH_CreateHook(as, (void*)hkActorScene, (void**)&oActorScene) == MH_OK && MH_EnableHook(as) == MH_OK)
+                Log("UE2: FActorSceneNode hooked at %p (the game's 3D visor drawn at the headset view's field)", as);
+            else
+                Log("UE2: FActorSceneNode not hooked (%p) - the game's 3D visor is drawn at its own field (bigger in VR)", as);
         }
         void* da = FindExport(engine, "?DrawActor@UCanvas@@QAEXPAVAActor@@HHM@Z", "?DrawActor@UCanvas@@");
         if (da && MH_CreateHook(da, (void*)hkDrawActor, (void**)&oDrawActor) == MH_OK && MH_EnableHook(da) == MH_OK)

@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v137"
+#define RCVR_VERSION "v148"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -27,6 +27,7 @@ struct Config {
     float ipdScale           = 1.0f;   // multiplier on the headset IPD (stereo strength)
     bool  exactProjection    = false;   // render each eye with the headset's exact frustum, filling the whole image (ignores ViewTrim)
     float viewTrim           = 1.0f;   // image magnification in the headset: >1 zoom in, <1 zoom out (Home/End adjust live)
+    float renderScale        = 1.0f;   // "Headset resolution": the game draws each eye this many times its back buffer's size (1-3)
     float gameFov            = 0.0f;   // 0 = auto-detect from the game's projection matrix; otherwise horizontal FOV in degrees
     float forceFov           = -1.0f;  // <0 = automatic (widen the game FOV to cover the headset), 0 = leave alone, >0 = this horizontal FOV
     // Keys avoid the game's own bindings (F8 = spectator, F9 = quickload, PgUp/PgDn = turn, Home/End = center view).
@@ -67,7 +68,12 @@ struct Config {
     float gripRight          = 7.0f;   //   right
     float gripUp             = -10.0f; //   up
     int   calibKey           = VK_F12; // weapon calibration mode
-    bool  haptics            = true;   // controller vibration when firing
+    bool  haptics            = true;   // controller vibration when firing (and all the others: off = none at all)
+    bool  hapticJump         = true;   // ...a kick as you jump, a thud as you land (harder the further you fell)
+    bool  hapticHits         = true;   // ...a tick in the gun hand when your shot hits an enemy, two for a kill
+    bool  hapticExplosions   = true;   // ...explosions near you, harder and longer the nearer
+    bool  hapticFootsteps    = false;  // ...a light tap at each step, alternate hands, harder running
+    float hapticStrength     = 1.0f;   // ...those four's strength (x)
     float moveSpeed          = 1.0f;   // left-stick movement strength multiplier
     bool  crosshair          = true;   // draw a crosshair where the gun points
     bool  hideGameCrosshair  = true;   // hide the game's head-centred crosshair
@@ -103,6 +109,9 @@ struct Config {
     bool  commandoGloves     = true;
     bool  hideFrameFx        = true;   // skip full-screen frame-copy effects (they break in VR: the black square)
     bool  screenTint         = true;   // the game's screen colour (white-outs, tints, black-outs: ColorAdd / ColorMultiply) in the headset
+    bool  gameVisor          = true;   // the game's Visor ("Helmet") option kept in VR: its 3D visor, put on each eye (v145),
+                                       // at the headset's field (v146); off = its HUD drawn flat in the middle of the view
+                                       // whatever the option says (the default v140-v146)
     bool  nightVision        = true;   // the helmet's low-light mode drawn as the game draws it (black and white, grain, visor)
     bool  nightVisionVisor   = true;   // ...framed by the visor's window, as in the game
     float nightVisionGrain   = 1.0f;   // ...its film grain x the game's
@@ -211,7 +220,8 @@ struct Config {
     float handOffsetOut      = 0.0f;   //   outward (back of hand)
     float handOffsetUp       = -0.015f;//   up
     float handPitch = 0, handYaw = 0, handRoll = 0;   // glove rotation trims (degrees)
-    // game keys pressed for controller buttons (Unreal key codes = the game's default bindings)
+    // game keys pressed for controller buttons (Unreal key codes = the game's default bindings; left at those, each
+    // follows the player's own binding of its action - bindings.cpp)
     int   keyFire = 0x01, keyAltFire = 'E', keyJump = 0x20, keyReload = 'R', keyGrenade = 0x02,
           keyUse = 'F', keyMenu = 0x1B, keyHeadlamp = 'X', keyCrouch = 'C';
     float screenDistance     = 2.5f;   // metres to the virtual screen (menus)
@@ -219,6 +229,10 @@ struct Config {
 };
 extern Config g_cfg;
 void LoadConfig(const char* iniPath);
+// bindings.cpp: the other keys RCVR presses (the game's defaults: Shift, F1-F4, the mouse wheel), and the check - every
+// two seconds, from the game's thread - that moves each key with the player's own binding of its action (true: moved)
+extern int g_keyWalk, g_keyOrder[4], g_keyNextWeapon, g_keyPrevWeapon;
+bool Bindings_Update();
 
 // ---------------------------------------------------------------- UE2 types (match engine layout)
 struct FVector  { float X, Y, Z; };
@@ -259,6 +273,7 @@ void VR_OnViewMatrix(const D3DMATRIX* m);             // every D3DTS_VIEW the ga
 float VR_FovToApply();
 float VR_TargetFov();                                 // the FOV the headset needs (0 = none)                                // >0: FOV the camera hook should set on the game now
 bool VR_GetHeadView(FVector& loc, FRotator& rot);     // head-centre camera of the current frame
+bool VR_GetEyeView(FVector& loc, FRotator& rot);      // ...the camera of the eye being drawn now (the game's 3D visor)
 void VR_NoteGameView();                               // PlayerCalcView ran (gameplay camera exists)
 void VR_NoteMenu();                                   // a focused menu was drawn this frame
 bool VR_InScreenMode();                               // true: show the game on a flat virtual screen
@@ -429,6 +444,12 @@ bool  Laser_Working();                 // its overlays are up (else the triggers
 int   Menu_Laser(bool on, float x, float y, bool pressed, bool down);    // menu.cpp: x, y in the menu picture's pixels;
                                                                          // returns 1 onto another row, 2 a click
 void  Motion_MenuClick(bool down);     // motion.cpp: the game's left mouse button (its menus)
+unsigned Motion_MenuKeysSent();        // motion.cpp: how many times the stick has moved through the game's menus (a count)
+// The laser as the game's mouse (ue2.cpp): on the menu with the focus, each frame the laser has it - MouseX / MouseY at
+// x, y written just before. Returns MM_* bits, for the log. UE2_MenuMouseRelease puts back what it changed.
+enum { MM_MENU = 1, MM_HOVER = 2, MM_SHOWN = 4, MM_SOURCE = 8, MM_NOARROW = 16, MM_BUSY = 32 };
+int   UE2_MenuMouseOwn(float x, float y);
+void  UE2_MenuMouseRelease();
 void  Motion_LaserTick(int hand, unsigned short us);   // ...a tick in that hand
 HWND  RCVR_GameWindow();               // main.cpp: the window the game draws into
 void  Menu_ToggleWeapons();

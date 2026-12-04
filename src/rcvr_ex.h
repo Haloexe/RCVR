@@ -106,3 +106,71 @@ inline HRESULT RcvrUploadSurface(IDirect3DDevice9* dev, IDirect3DSurface9* src, 
     g_rcvrEx.upTicks += RcvrTicks() - t0;
     return hr;
 }
+
+// ---- Headset resolution (RenderScale; "Headset resolution" in the RCVR menu). Each eye's picture is the game's back
+// buffer, so its size was the game's window (or fullscreen mode): capped by the monitor, and by the game's own list of
+// resolutions. With it above 1, the game draws into RCVR's own picture, RenderScale times that size, instead: RCVR hands
+// it out as the back buffer (IDirect3DDevice9::GetBackBuffer, main.cpp) with a depth buffer of its size as the automatic
+// one, and d3d8to9 turns what the game does in its back buffer's pixels into the picture's - viewports, cleared rects,
+// copies out of it, screen-pixel (pretransformed) vertices - and tells the game its back buffer's own size. When the frame
+// is presented, the picture is shrunk into the real back buffer (the window on the desktop).
+struct RcvrVbb {
+    IDirect3DSurface9* bb = nullptr;      // the picture the game draws into, standing in for its back buffer
+    IDirect3DSurface9* ds = nullptr;      // its depth buffer, standing in for the automatic one
+    float sx = 1.0f, sy = 1.0f;           // its size over the game's back buffer
+    UINT  gw = 0, gh = 0;                 // the game's back buffer (kept while it's off too)
+    UINT  w = 0, h = 0;                   // the picture
+    volatile LONG wantReset = 0;          // a new size: the game is told its device needs resetting (d3d8to9), until it
+    DWORD wantResetAt = 0;                //   resets - or for 2 s at most (GetTickCount when it was first told)
+    D3DVIEWPORT9 gameVp = {}, setVp = {}; // the game's last viewport on the picture, and the one set for it
+    volatile LONG unscaled = 0;           // copies into it from system memory, which can't be scaled (logged)
+};
+extern RcvrVbb g_rcvrVbb;
+inline bool RcvrVbbOn() { return g_rcvrVbb.bb != nullptr; }
+// a position in the game's back buffer's pixels -> the picture's (a pixel's edges stay its edges: XYZRHW pixel centres
+// are at whole numbers, so the edge at -0.5 stays at -0.5)
+inline float RcvrVbbX(float x) { return (x + 0.5f) * g_rcvrVbb.sx - 0.5f; }
+inline float RcvrVbbY(float y) { return (y + 0.5f) * g_rcvrVbb.sy - 0.5f; }
+inline LONG  RcvrVbbScaleI(LONG v, float s, UINT mx) { LONG r = (LONG)((float)v * s + 0.5f); if (r < 0) r = 0; if (r > (LONG)mx) r = (LONG)mx; return r; }
+inline D3DVIEWPORT9 RcvrVbbScaleVp(const D3DVIEWPORT9& g)
+{
+    D3DVIEWPORT9 v = g;
+    const LONG x0 = RcvrVbbScaleI((LONG)g.X, g_rcvrVbb.sx, g_rcvrVbb.w), y0 = RcvrVbbScaleI((LONG)g.Y, g_rcvrVbb.sy, g_rcvrVbb.h);
+    const LONG x1 = RcvrVbbScaleI((LONG)(g.X + g.Width), g_rcvrVbb.sx, g_rcvrVbb.w), y1 = RcvrVbbScaleI((LONG)(g.Y + g.Height), g_rcvrVbb.sy, g_rcvrVbb.h);
+    v.X = (DWORD)x0; v.Y = (DWORD)y0; v.Width = (DWORD)(x1 > x0 ? x1 - x0 : 0); v.Height = (DWORD)(y1 > y0 ? y1 - y0 : 0);
+    return v;
+}
+inline D3DVIEWPORT9 RcvrVbbUnscaleVp(const D3DVIEWPORT9& p)
+{
+    D3DVIEWPORT9 v = p;
+    const LONG x0 = RcvrVbbScaleI((LONG)p.X, 1.0f / g_rcvrVbb.sx, g_rcvrVbb.gw), y0 = RcvrVbbScaleI((LONG)p.Y, 1.0f / g_rcvrVbb.sy, g_rcvrVbb.gh);
+    const LONG x1 = RcvrVbbScaleI((LONG)(p.X + p.Width), 1.0f / g_rcvrVbb.sx, g_rcvrVbb.gw), y1 = RcvrVbbScaleI((LONG)(p.Y + p.Height), 1.0f / g_rcvrVbb.sy, g_rcvrVbb.gh);
+    v.X = (DWORD)x0; v.Y = (DWORD)y0; v.Width = (DWORD)(x1 > x0 ? x1 - x0 : 0); v.Height = (DWORD)(y1 > y0 ? y1 - y0 : 0);
+    return v;
+}
+inline RECT RcvrVbbScaleRect(const RECT& r)
+{
+    RECT o;
+    o.left = RcvrVbbScaleI(r.left, g_rcvrVbb.sx, g_rcvrVbb.w);   o.right  = RcvrVbbScaleI(r.right, g_rcvrVbb.sx, g_rcvrVbb.w);
+    o.top  = RcvrVbbScaleI(r.top, g_rcvrVbb.sy, g_rcvrVbb.h);    o.bottom = RcvrVbbScaleI(r.bottom, g_rcvrVbb.sy, g_rcvrVbb.h);
+    return o;
+}
+// The device's current render target is the picture.
+inline bool RcvrVbbIsTarget(IDirect3DDevice9* dev)
+{
+    if (!g_rcvrVbb.bb || !dev) return false;
+    IDirect3DSurface9* rt = nullptr;
+    if (FAILED(dev->GetRenderTarget(0, &rt)) || !rt) return false;
+    const bool on = rt == g_rcvrVbb.bb;
+    rt->Release();
+    return on;
+}
+// main.cpp, for d3d8to9:
+// - one of the game's pretransformed (screen-pixel) draws into the picture, drawn again with its positions in the
+//   picture's pixels. kind: 0 DrawPrimitive (start = first vertex), 1 DrawIndexedPrimitive (start = first index),
+//   2 DrawPrimitiveUP, 3 DrawIndexedPrimitiveUP. False: not one of those, drawn as it is.
+bool RcvrVbbDraw(IDirect3DDevice9* dev, int kind, D3DPRIMITIVETYPE t, INT base, UINT minV, UINT numV, UINT start, UINT n,
+                 const void* idx, D3DFORMAT idxFmt, const void* verts, UINT stride, HRESULT* hr);
+// - the picture shrunk to the game's back buffer's size, in system memory (for the game locking its back buffer to read
+//   it: screenshots). Null if that can't be done.
+IDirect3DSurface9* RcvrVbbReadback(IDirect3DDevice9* dev);

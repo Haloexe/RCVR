@@ -29,6 +29,7 @@ static ID3D11Device*        g_d11      = nullptr;
 static ID3D11DeviceContext* g_ctx      = nullptr;
 static ID3D11Texture2D*     g_eyeTex[2] = {};
 static UINT                 g_texW = 0, g_texH = 0;
+static UINT                 g_recW = 0, g_recH = 0;   // SteamVR's size for an eye (its own resolution setting included)
 
 static IDirect3DSurface9*   g_rt  = nullptr;   // resolved copy of the backbuffer (GPU)
 static IDirect3DSurface9*   g_sys = nullptr;   // system-memory copy we can lock
@@ -107,6 +108,7 @@ static int   g_viewN[2];
 static float g_viewCam[2][16][3];
 static bool  g_viewIdentity = false;
 static float g_sepSum = 0; static int g_sepN = 0;
+static int   g_sepOdd = 0; static float g_sepOddFar = 0;   // frames with a camera in one eye's pass only (see VR_DualEnd)
 
 static vr::TrackedDevicePose_t g_allPoses[vr::k_unMaxTrackedDeviceCount];   // render poses from WaitGetPoses
 
@@ -162,6 +164,36 @@ static bool  g_projSeenThisFrame = false;
 
 static float Trim() { return g_cfg.exactProjection && g_cfg.stereoMode != 0 ? 1.0f : g_cfg.viewTrim; }
 
+// ---- automatic FOV
+static float g_reqT = 0.0f, g_reqTv = 0.0f;   // headset needs (max over both eyes)
+static float g_baseFov = 0.0f;                 // the game's normal (unzoomed) FOV, first seen
+static float g_curFov  = 0.0f;                 // latest detected horizontal FOV
+static float g_appliedFov = 0.0f;              // last FOV RCVR set on the game
+
+static float TargetFov()
+{
+    if (g_cfg.forceFov > 1.0f) return g_cfg.forceFov;
+    if (g_cfg.forceFov == 0.0f || g_reqT <= 0.0f) return 0.0f;
+    // Cover the headset both horizontally and vertically at the current window aspect. (Between a device reset and the
+    // eye textures made again there's no size: the last one, not 4:3 - that asked the game for a 134 degree view for a
+    // moment as a new Headset resolution came in.)
+    static float lastAspect = 0.0f;
+    float aspect = (g_texW && g_texH) ? (float)g_texW / (float)g_texH : lastAspect > 0.0f ? lastAspect : 4.0f / 3.0f;
+    if (g_texW && g_texH) lastAspect = aspect;
+    float T = fmaxf(g_reqT, g_reqTv * aspect) * 1.02f / Trim();
+    float fov = 2.0f * atanf(T) * 180.0f / kPi;
+    return fminf(fov, 150.0f);
+}
+
+// The tangent of the game's normal (unzoomed) view: the FOV RCVR gives it, else the game's own default. 0: not known.
+static float NormalT()
+{
+    float f = TargetFov();
+    if (f <= 1.0f) f = g_baseFov;
+    return f > 1.0f ? tanf(f * 0.5f * kPi / 180.0f) : 0.0f;
+}
+static bool g_zoomShown = false;               // the game's view is zoomed in: shown magnified (logged when it starts)
+
 static void ComputeBounds(bool verbose = true)
 {
     // The game renders a symmetric frustum. Each headset eye wants an asymmetric
@@ -172,6 +204,17 @@ static void ComputeBounds(bool verbose = true)
         Tv = T * (g_texW ? (float)g_texH / (float)g_texW : 0.75f);
     } else if (g_gameT > 0.0f) {
         T = g_gameT; Tv = g_gameTv;
+        // Zoomed in (the DC-17m's zoom, a scripted close-up): narrower than the game's normal view. Shown at its true
+        // size it would only fill the middle of each eye, the rest being whatever the headset's software makes of the
+        // picture's outside - its edges smeared, or (through Virtual Desktop) the picture repeated around it. So it's
+        // shown magnified, filling the eye as the normal view does - as the game itself shows a zoom.
+        const float nT = NormalT();
+        const bool zoomed = nT > 0.0f && T < nT * 0.97f;
+        if (zoomed) { const float k = nT / T; T *= k; Tv *= k; }
+        if (zoomed != g_zoomShown) {
+            g_zoomShown = zoomed;
+            if (zoomed) Log("Zoomed in: the game's %.0f degree view shown magnified, filling the view", 2.0f * atanf(g_gameT) * 180.0f / kPi);
+        }
     } else {
         T = tanf(45.0f * kPi / 180.0f);   // until a projection is seen: assume 90 degrees
         Tv = T * (g_texW ? (float)g_texH / (float)g_texW : 0.75f);
@@ -199,28 +242,15 @@ static void ComputeBounds(bool verbose = true)
             2.0f * atanf(T) * 180.0f / kPi, 2.0f * atanf(Tv) * 180.0f / kPi);
 }
 
-// ---- automatic FOV
-static float g_reqT = 0.0f, g_reqTv = 0.0f;   // headset needs (max over both eyes)
-static float g_baseFov = 0.0f;                 // the game's normal (unzoomed) FOV, first seen
-static float g_curFov  = 0.0f;                 // latest detected horizontal FOV
-static float g_appliedFov = 0.0f;              // last FOV RCVR set on the game
-
-static float TargetFov()
-{
-    if (g_cfg.forceFov > 1.0f) return g_cfg.forceFov;
-    if (g_cfg.forceFov == 0.0f || g_reqT <= 0.0f) return 0.0f;
-    // Cover the headset both horizontally and vertically at the current window aspect.
-    float aspect = (g_texW && g_texH) ? (float)g_texW / (float)g_texH : 4.0f / 3.0f;
-    float T = fmaxf(g_reqT, g_reqTv * aspect) * 1.02f / Trim();
-    float fov = 2.0f * atanf(T) * 180.0f / kPi;
-    return fminf(fov, 150.0f);
-}
-
+// ---- automatic FOV (more below)
 static int   g_fovTries = 0;
 static float g_fovTriesAt = -1.0f;
 
 float VR_GameFov() { return g_curFov; }
 float VR_TargetFov() { return g_active ? TargetFov() : 0.0f; }
+// The field of view of the game's normal (unzoomed) view as the headset shows it, in degrees (0: not known). The game's
+// 3D helmet visor is drawn at it (ue2.cpp hkActorScene), so it shows at its own size, as the world does.
+float VR_NormalFov() { float t = g_active ? NormalT() : 0.0f; return t > 0.0f ? 2.0f * atanf(t) * 180.0f / kPi : 0.0f; }
 
 float VR_FovToApply()
 {
@@ -485,6 +515,16 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
     g_texW = w; g_texH = h;
     Log("Eye textures %ux%u", w, h);
     ComputeBounds();
+    {
+        // how much of the picture an eye sees (the game's frame is wider than an eye's view, and is cut to it unless
+        // Exact per-eye view is on), against what SteamVR asks for - and where to get more
+        float du = fminf(g_bounds[0].uMax, 1.0f) - fmaxf(g_bounds[0].uMin, 0.0f), dv = fminf(g_bounds[0].vMax, 1.0f) - fmaxf(g_bounds[0].vMin, 0.0f);
+        if (g_cfg.exactProjection && g_cfg.stereoMode != 0) du = dv = 1.0f;
+        UINT uw = (UINT)(fmaxf(du, 0.0f) * w + 0.5f), uh = (UINT)(fmaxf(dv, 0.0f) * h + 0.5f);
+        bool low = g_recW && uw < g_recW * 8 / 10 && g_cfg.renderScale < 2.99f;
+        Log("Each eye sees about %ux%u of the %ux%u picture (SteamVR's size for this headset: %ux%u)%s", uw, uh, w, h, g_recW, g_recH,
+            low ? " - \"Headset resolution\" in the RCVR menu (VIEW) draws it bigger" : "");
+    }
     return true;
 }
 
@@ -531,6 +571,7 @@ bool VR_Init()
     }
     uint32_t rw = 0, rh = 0;
     g_hmd->GetRecommendedRenderTargetSize(&rw, &rh);
+    g_recW = rw; g_recH = rh;
     g_reqT = reqT; g_reqTv = reqTv;
     float aspect = reqT / reqTv;
     Log("Headset IPD %.1f mm, SteamVR per-eye size %ux%u", g_ipd * 1000.0f, rw, rh);
@@ -553,7 +594,9 @@ bool VR_Init()
     g_ovl = vr::VROverlay();
     if (g_ovl && g_ovl->CreateOverlay("rcvr.screen", "Republic Commando", &g_ovlHandle) == vr::VROverlayError_None) {
         g_ovl->SetOverlayWidthInMeters(g_ovlHandle, g_cfg.screenWidth);
-        g_ovl->SetOverlayCurvature(g_ovlHandle, 0.1f);
+        // Flat: the laser's dot, the beam's length and the game's mouse all come from where the beam meets the screen;
+        // on a flat screen RCVR's own geometry and SteamVR's agree with what you see (bent, the two disagreed).
+        g_ovl->SetOverlayCurvature(g_ovlHandle, 0.0f);
         // The game's picture has no alpha (its fourth byte is junk). With SteamVR ignoring the alpha, each frame can be
         // copied on the GPU as it is (GPU frame sharing) instead of read back to fix that byte.
         if (g_ovl->SetOverlayFlag(g_ovlHandle, vr::VROverlayFlags_IgnoreTextureAlpha, true) == vr::VROverlayError_None) {
@@ -749,6 +792,15 @@ bool VR_GetHeadView(FVector& loc, FRotator& rot)
     loc = g_headLoc; rot = g_headRot;
     return true;
 }
+// The camera of the eye being drawn now (each eye its own, a little either side of the head's): the game's 3D helmet
+// visor is put on it, so each eye sees the visor and the HUD on it just where the other does - not doubled.
+bool VR_GetEyeView(FVector& loc, FRotator& rot)
+{
+    if (!VR_GetHeadView(loc, rot)) return false;
+    const EyeCam& ec = g_eyeCam[g_eye & 1];
+    if (ec.valid && g_cfg.stereoMode != 0) { loc.X = ec.C[0]; loc.Y = ec.C[1]; loc.Z = ec.C[2]; }
+    return true;
+}
 
 void VR_NoteGameView() { g_lastViewTick = GetTickCount(); }
 void VR_NoteMenu()     { g_lastMenuTick = GetTickCount(); }
@@ -760,6 +812,7 @@ bool VR_ScreenForLaser(vr::VROverlayHandle_t* h, unsigned* texW, unsigned* texH,
 {
     if (!g_active || !g_screenShown || g_ovlHandle == vr::k_ulOverlayHandleInvalid || !g_texW || !g_texH) return false;
     *h = g_ovlHandle; *texW = g_texW; *texH = g_texH;
+    if (g_rcvrVbb.bb) { *texW = g_rcvrVbb.gw; *texH = g_rcvrVbb.gh; }   // (Headset resolution: the game's own pixels, its menus' mouse)
     DWORD now = GetTickCount();
     *menuUp = (g_lastMenuTick && now - g_lastMenuTick < 250) || now - g_lastViewTick > 400;
     return true;
@@ -832,6 +885,26 @@ static void SubmitEye(int eye, ID3D11Texture2D* tex, bool withPose, const vr::Hm
     SubmitEyeWith(eye, tex, withPose, pose, g_remapped[eye & 1], g_bounds[eye]);
 }
 
+// Where RCVR put its overlays (the virtual screen, the RCVR menu), in the seated space the controllers' poses come in:
+// the laser meets them there. (SteamVR's GetOverlayTransformAbsolute may give an overlay back in another space.)
+static struct { vr::VROverlayHandle_t h; vr::HmdMatrix34_t M; DWORD at; } g_placed[4];
+static void RememberPlacement(vr::VROverlayHandle_t h, const vr::HmdMatrix34_t& M)
+{
+    int free = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (g_placed[i].h == h) { g_placed[i].M = M; g_placed[i].at = GetTickCount(); return; }
+        if (free < 0 && g_placed[i].h == vr::k_ulOverlayHandleInvalid) free = i;
+    }
+    if (free >= 0) { g_placed[free].h = h; g_placed[free].M = M; g_placed[free].at = GetTickCount(); }
+}
+bool VR_OverlayPlacement(vr::VROverlayHandle_t h, vr::HmdMatrix34_t* M, unsigned* agoMs)
+{
+    if (h == vr::k_ulOverlayHandleInvalid) return false;
+    for (int i = 0; i < 4; ++i)
+        if (g_placed[i].h == h) { *M = g_placed[i].M; if (agoMs) *agoMs = GetTickCount() - g_placed[i].at; return true; }
+    return false;
+}
+
 static void PlaceScreen()
 {
     // Put the screen straight ahead of where you are looking (heading only), at eye height,
@@ -855,6 +928,7 @@ static void PlaceScreen()
         { Xz,   0.0f, Zz,   pz + fz * d },
     }};
     g_ovl->SetOverlayTransformAbsolute(g_ovlHandle, vr::TrackingUniverseSeated, &t);
+    RememberPlacement(g_ovlHandle, t);
 }
 
 // ---- for the settings menu (menu.cpp)
@@ -882,6 +956,7 @@ void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop)
         { Xz,   0.0f, Zz,   pz + fz * dist },
     }};
     g_ovl->SetOverlayTransformAbsolute(h, vr::TrackingUniverseSeated, &t);
+    RememberPlacement(h, t);
 }
 
 static void SubmitBlack()
@@ -1075,11 +1150,15 @@ static void Stats(bool screen)
             }
         }
         int poses = g_posesFromVR + g_posesOwn;
-        if (g_sepN || poses)
-            Log("Check: eye separation as rendered %.2f units (wanted %.2f)%s; head poses from SteamVR prediction %d%%",
+        if (g_sepN || poses) {
+            char odd[160] = "";
+            if (g_sepOdd) snprintf(odd, sizeof(odd), " (%d frame%s drew a picture in one eye's pass only, up to %.0f units from the other eye's "
+                                   "cameras - a texture the game renders now and then, not counted)", g_sepOdd, g_sepOdd == 1 ? "" : "s", g_sepOddFar);
+            Log("Check: eye separation as rendered %.2f units (wanted %.2f)%s%s; head poses from SteamVR prediction %d%%",
                 g_sepN ? g_sepSum / g_sepN : 0.0f, g_ipd * g_cfg.ipdScale * g_cfg.worldScale,
-                g_viewIdentity ? " [view matrix is identity - check not possible]" : (g_sepN ? "" : " [no data]"),
+                g_viewIdentity ? " [view matrix is identity - check not possible]" : (g_sepN ? "" : " [no data]"), odd,
                 poses ? 100 * g_posesFromVR / poses : 0);
+        }
         { extern void RCVR_RHWStats(int&, int&); int up, vb; RCVR_RHWStats(up, vb);
           static int logged = 0;
           if ((up || vb) && logged < 2) { ++logged; Log("Screen-space (HUD) draws remapped per eye: %d, could not be remapped: %d", up, vb); } }
@@ -1091,7 +1170,7 @@ static void Stats(bool screen)
                 g_vsReal ? " - the game uses vertex shaders; if some objects look misplaced, set ExactProjection=0" : "");
         }
         g_vsReal = g_vsFvf = 0;
-        g_sepSum = 0; g_sepN = 0; g_posesFromVR = g_posesOwn = 0;
+        g_sepSum = 0; g_sepN = 0; g_sepOdd = 0; g_sepOddFar = 0; g_posesFromVR = g_posesOwn = 0;
         g_statStart = now; g_statFrames = g_statSubmits = 0; g_copyMs = g_waitMs = 0;
     }
 }
@@ -1122,7 +1201,13 @@ bool VR_EyeCamera(int eye, float C[3], float F[3], float R[3], float U[3])
     return true;
 }
 
-void VR_SetReticle(bool show, const FVector& pos, uint32_t argb) { g_retShow = show; g_retPos = pos; g_retColor = argb; }
+// ringOnly: the crosshair itself is off (Crosshair=0) - only the rocket launcher's lock-on ring is drawn, round where the
+// gun points.
+static bool g_retRingOnly = false;
+void VR_SetReticle(bool show, const FVector& pos, uint32_t argb, bool ringOnly)
+{
+    g_retShow = show; g_retPos = pos; g_retColor = argb; g_retRingOnly = ringOnly;
+}
 void VR_SetReticle2(bool show, const FVector& pos, uint32_t argb) { g_ret2Show = show; g_ret2Pos = pos; g_ret2Color = argb; }
 void VR_SetReticleLock(float ring, uint32_t argb) { g_retRing = ring > 0.0f && ring < 10.0f ? ring : 0.0f; g_retRingColor = argb; }
 
@@ -1230,6 +1315,7 @@ static void DrawReticle(IDirect3DDevice9* dev, int eye)
                 dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, nl - 2, slring, sizeof(RetVtx));
                 dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, nl - 2, lring, sizeof(RetVtx));
             }
+            if (k == 0 && g_retRingOnly) continue;               // (the crosshair off: its lock-on ring alone)
             dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, n[k] - 2, sring[k], sizeof(RetVtx));
             dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, n[k] - 2, ring[k], sizeof(RetVtx));
             dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, dot[k], sizeof(RetVtx));
@@ -1993,7 +2079,9 @@ void VR_DualEnd()
     if (g_viewSeen[0] && g_viewSeen[1] && !g_viewIdentity) {
         // Each camera paired with the nearest camera of the other eye (the eyes can set a different number of
         // views - extra overlay draws), then the largest of those: the skybox camera never moves, the world one does.
-        float best = 0;
+        // A camera with none of the other eye's within a metre or so is a picture drawn in one eye's pass only (a texture
+        // the game renders now and then - a shadow, a monitor): counted apart, not as the eyes' separation.
+        float best = 0, odd = 0;
         for (int k = 0; k < g_viewN[0]; ++k) {
             float nearest = 1e30f;
             for (int j = 0; j < g_viewN[1]; ++j) {
@@ -2001,9 +2089,12 @@ void VR_DualEnd()
                 float sep = sqrtf(dx * dx + dy * dy + dz * dz);
                 if (sep < nearest) nearest = sep;
             }
-            if (nearest < 1e29f && nearest > best) best = nearest;
+            if (nearest >= 1e29f) continue;
+            if (nearest > 100.0f) { if (nearest > odd) odd = nearest; }
+            else if (nearest > best) best = nearest;
         }
         g_sepSum += best; ++g_sepN;
+        if (odd > 0.0f) { ++g_sepOdd; if (odd > g_sepOddFar) g_sepOddFar = odd; }
     }
     ++g_dualFramesInWindow;
     HideScreen();

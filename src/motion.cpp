@@ -35,7 +35,7 @@ bool  UE2_TargetLocation(void* pc, FVector& out);
 int   UE2_PropOffsetIn(const char* cls, const char* name);
 int   UE2_PropOffset(const char* name);
 const char* UE2_StateName(void* obj);
-void  VR_SetReticle(bool show, const FVector& pos, uint32_t argb);
+void  VR_SetReticle(bool show, const FVector& pos, uint32_t argb, bool ringOnly = false);
 void  VR_SetReticle2(bool show, const FVector& pos, uint32_t argb);
 void  VR_SetReticleLock(float ring, uint32_t argb);       // the rocket launcher's lock-on ring round the gun's crosshair
 
@@ -164,7 +164,7 @@ static void Rl_GameTick();                          // the rocket launcher: its 
 static void RlShellsHide();                         // ...those shells hidden (also every frame)
 static void BcCharge_Input(bool fireHeld);          // ...its charge felt in the gun hand, its first-person glow hidden
 static void* PawnWeapon();
-static void HapticPulse(vr::IVRSystem* sys, vr::TrackedDeviceIndex_t idx, unsigned short us);   // (timed for the hitch log)
+static void HapticPulse(vr::IVRSystem* sys, vr::TrackedDeviceIndex_t idx, unsigned short us);   // (sent from a thread of its own)
 static void Reload_Reset();                         // new level
 static bool Reload_Manages();                       // the gun in your hand takes physical power cells
 static bool Reload_CanFire();
@@ -209,7 +209,7 @@ static bool KeptInHand();                           // the DC-17m you have out i
 // the Wookiee rocket launcher (with the physical reload, further down)
 static bool RlIsLauncher(void* w);                  // the rocket launcher itself
 static int  RlLockReticleOff();                     // its LockReticle (the helmet's lock-on ring round the middle of your view)
-static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col);   // its lock-on, round the gun's crosshair
+static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col, bool* locking = nullptr);   // its lock-on, round the gun's crosshair
 // physical grenades (at the end of this file)
 static void Grenade_Input(float dt);                // take / arm / throw - once per frame, before everything that uses a grip
 static void Grenade_GameTick();                     // the grenades you carry (inventory) - every game tick
@@ -299,8 +299,8 @@ void Motion_SetInputEvent(void* fn) { g_inputEvent = (InputEvent_t)fn; }
 
 enum { IST_Press = 1, IST_Hold = 2, IST_Release = 3 };
 enum {
-    IK_LeftMouse = 0x01, IK_RightMouse = 0x02, IK_Enter = 0x0D, IK_Shift = 0x10, IK_Escape = 0x1B, IK_Space = 0x20,
-    IK_Left = 0x25, IK_Up = 0x26, IK_Right = 0x27, IK_Down = 0x28, IK_WheelUp = 0xEC, IK_WheelDown = 0xED,
+    IK_LeftMouse = 0x01, IK_RightMouse = 0x02, IK_MiddleMouse = 0x04, IK_Enter = 0x0D, IK_Shift = 0x10, IK_Escape = 0x1B, IK_Space = 0x20,
+    IK_Left = 0x25, IK_Up = 0x26, IK_Right = 0x27, IK_Down = 0x28, IK_Mouse4 = 0xC1, IK_Mouse5 = 0xC2, IK_WheelUp = 0xEC, IK_WheelDown = 0xED,
 };
 static bool  g_keyHeld[256];
 static char  g_ctrlState[64] = "";       // the player controller's UnrealScript state (from PlayerTick)
@@ -339,7 +339,8 @@ static DWORD WINAPI InputMain(void*)
             LeaveCriticalSection(&g_inCs);
             if (!have) break;
             bool press = in.type == INPUT_KEYBOARD ? !(in.ki.dwFlags & KEYEVENTF_KEYUP)
-                                                   : (in.mi.dwFlags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_WHEEL)) != 0;
+                                                   : (in.mi.dwFlags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_MIDDLEDOWN |
+                                                                       MOUSEEVENTF_XDOWN | MOUSEEVENTF_WHEEL)) != 0;
             if (press && !GameHasFocus()) continue;          // (another window came to the front meanwhile: never into it)
             LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
             SendInput(1, &in, sizeof(in));
@@ -369,6 +370,7 @@ static void QueueInput(const INPUT& in)
     }
     if (!queued) { INPUT c = in; SendInput(1, &c, sizeof(c)); }   // (no thread, or 255 keys waiting: the old way)
 }
+static void Motion_HapticStats();         // (below, with the vibration's thread)
 // The game thread, every 5 s or so: what the key thread saw (the slowest hand-over), logged when it was slow.
 void Motion_InputStats()
 {
@@ -379,14 +381,20 @@ void Motion_InputStats()
         Log("Input: the slowest of %ld keys / clicks took %.0f ms to go through Windows (another program's keyboard or mouse "
             "hook) - on the keys' own thread, so the game didn't wait for it", (long)n, us / 1000.0);
     }
+    Motion_HapticStats();
 }
 static void SendRaw(int key, bool down)
 {
     INPUT in = {};
-    if (key == IK_LeftMouse || key == IK_RightMouse) {
+    if (key == IK_LeftMouse || key == IK_RightMouse || key == IK_MiddleMouse) {
         in.type = INPUT_MOUSE;
-        in.mi.dwFlags = key == IK_LeftMouse ? (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP)
-                                            : (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP);
+        in.mi.dwFlags = key == IK_LeftMouse  ? (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP)
+                      : key == IK_RightMouse ? (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP)
+                                             : (down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP);
+    } else if (key == IK_Mouse4 || key == IK_Mouse5) {           // (the side buttons: a player's own binding - bindings.cpp)
+        in.type = INPUT_MOUSE;
+        in.mi.dwFlags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+        in.mi.mouseData = key == IK_Mouse4 ? XBUTTON1 : XBUTTON2;
     } else if (key == IK_WheelUp || key == IK_WheelDown) {
         if (!down) return;
         in.type = INPUT_MOUSE;
@@ -396,7 +404,9 @@ static void SendRaw(int key, bool down)
         in.type = INPUT_KEYBOARD;
         in.ki.wScan = (WORD)MapVirtualKeyA((UINT)key, 0 /*MAPVK_VK_TO_VSC*/);
         in.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP);
-        if (key == IK_Left || key == IK_Up || key == IK_Right || key == IK_Down) in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+        // the keys that share a scan code with the number pad's (or the right Ctrl with the left): the extended ones
+        if ((key >= 0x21 && key <= 0x28) || key == 0x2D || key == 0x2E || key == 0x6F || key == 0x90 || key == 0xA3)
+            in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
     }
     QueueInput(in);
 }
@@ -509,7 +519,9 @@ struct WeaponCfg;
 static void BBoxAxes(void* tp, WeaponCfg* w);
 struct WeaponCfg { char name[64]; float gx, gy, gz, pitch, yaw, roll, scale; int mf, mu; bool autoAxes; bool bboxTried; bool haveBox, userSized, sizeLogged; float bmin[3], bmax[3]; void* sm; const uint8_t* verts; int nVerts, vStride; bool vertsTried; bool handleTried, haveHandle; float handleA, handleU, handleLo;
                   bool socket; float sockS, sockT[3], rawMin[3], rawMax[3]; float* sockVerts; int sockGrip;
-                  int sockLGrip; float sockL[3]; };
+                  int sockLGrip; float sockL[3];
+                  void* underSm; int underIdx;      // (its underside from the game's model: g_art.under[underIdx], for that mesh)
+                  bool muzzleTried, haveMuzzle; float muzF, muzR, muzU; };   // (its muzzle, from its vertices: GunMuzzle)
 static WeaponCfg g_wcfg[48];
 static int       g_numWcfg = 0;
 
@@ -534,6 +546,7 @@ static WeaponCfg* GetWeaponCfg(const char* name)
     w->mf = (int)rd("MeshForward", -1); w->mu = (int)rd("MeshUp", -1);
     w->autoAxes = tp && (w->mf < 0 || w->mu < 0);
     w->bboxTried = false; w->haveBox = false; w->sizeLogged = false; w->sm = nullptr; w->verts = nullptr; w->nVerts = 0; w->vStride = 0; w->vertsTried = false; w->handleTried = false; w->haveHandle = false;
+    w->muzzleTried = false; w->haveMuzzle = false;
     w->userSized = rd("UserSize", 0) > 0.5f;
     Log("Weapon '%s': grip offset fwd %.1f right %.1f up %.1f, trim pitch %.1f yaw %.1f roll %.1f, scale %.2f%s",
         name, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll, w->scale, w->autoAxes ? ", orientation: automatic" : "");
@@ -802,13 +815,72 @@ static MeleeWatch g_mw = {};                // the last strike's swing and its s
 static double g_knifeT0 = -10.0;           // wrist knife animation start
 static int    g_knifeHand = 0;
 static int    g_offMeleeRange = -2;
-// A haptic pulse (SteamVR's vibration), timed for the hitch log.
+// A haptic pulse (SteamVR's vibration), on a thread of its own: now and then SteamVR's TriggerHapticPulse took 20 ms to
+// come back (a hitch: two or three frames lost at 120 Hz). The game thread leaves each controller's latest pulse in a
+// slot and wakes the thread, which hands it to SteamVR; the game's frame never waits. The slowest is logged
+// (Motion_InputStats). Without the thread, from the game's thread as before (timed for the hitch log).
+static HANDLE g_hapThread = nullptr, g_hapWake = nullptr;
+static CRITICAL_SECTION g_hapCs;
+struct HapSlot { bool pending; vr::TrackedDeviceIndex_t idx; unsigned short us; };
+static HapSlot g_hapSlot[4];                   // (by the controller's device index, 4 at a time: the two hands' in use)
+static volatile LONG g_hapSlowUs = 0, g_hapSent = 0;
+static bool g_hapFailed = false;
+static DWORD WINAPI HapticMain(void*)
+{
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    for (;;) {
+        WaitForSingleObject(g_hapWake, INFINITE);
+        for (int i = 0; i < 4; ++i) {
+            EnterCriticalSection(&g_hapCs);
+            HapSlot s = g_hapSlot[i];
+            g_hapSlot[i].pending = false;
+            LeaveCriticalSection(&g_hapCs);
+            if (!s.pending) continue;
+            vr::IVRSystem* sys = VR_System();
+            if (!sys) continue;
+            LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
+            sys->TriggerHapticPulse(s.idx, 0, s.us);
+            QueryPerformanceCounter(&b);
+            LONG took = (LONG)((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart);
+            if (took > g_hapSlowUs) InterlockedExchange(&g_hapSlowUs, took);
+            InterlockedIncrement(&g_hapSent);
+        }
+    }
+}
 static void HapticPulse(vr::IVRSystem* sys, vr::TrackedDeviceIndex_t idx, unsigned short us)
 {
     if (!sys) return;
+    if (!g_hapThread && !g_hapFailed) {
+        InitializeCriticalSection(&g_hapCs);
+        g_hapWake = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+        if (g_hapWake) g_hapThread = CreateThread(nullptr, 0, HapticMain, nullptr, 0, nullptr);
+        if (!g_hapThread) { g_hapFailed = true; Log("Vibration: no thread of its own - sent from the game's thread"); }
+        else { SetThreadPriority(g_hapThread, THREAD_PRIORITY_ABOVE_NORMAL); Log("Vibration: sent to SteamVR from a thread of its own"); }
+    }
+    if (g_hapThread) {
+        bool put = false;
+        EnterCriticalSection(&g_hapCs);
+        int at = -1;
+        for (int i = 0; i < 4; ++i) if (g_hapSlot[i].idx == idx && (g_hapSlot[i].pending || g_hapSlot[i].us)) { at = i; break; }
+        if (at < 0) for (int i = 0; i < 4; ++i) if (!g_hapSlot[i].pending) { at = i; break; }
+        if (at >= 0) { g_hapSlot[at].pending = true; g_hapSlot[at].idx = idx; g_hapSlot[at].us = us; put = true; }
+        LeaveCriticalSection(&g_hapCs);
+        if (put) { SetEvent(g_hapWake); return; }
+    }
     double t0 = NowSec();
     sys->TriggerHapticPulse(idx, 0, us);
     VR_FrameTime(FT_HAPTIC, (NowSec() - t0) * 1000.0);
+}
+// The game thread, every 5 s or so (Motion_InputStats): the slowest pulse the vibration's thread sent, logged when slow.
+static void Motion_HapticStats()
+{
+    LONG us = InterlockedExchange(&g_hapSlowUs, 0), n = InterlockedExchange(&g_hapSent, 0);
+    static int logs = 0;
+    if (n && us > 8000 && logs < 12) {
+        ++logs;
+        Log("Vibration: the slowest of %ld pulses took %.0f ms in SteamVR - on the vibration's own thread, so the game didn't wait "
+            "for it", (long)n, us / 1000.0);
+    }
 }
 // haptic envelopes: a short hard kick, optionally followed by an impact thud
 static double g_buzzUntil[2], g_buzz2At[2], g_buzz2Len[2];
@@ -909,6 +981,162 @@ static bool IsEnemyOf(void* pawn, void* other)
     bool r = UE2_CallFunction(pawn, "IsEnemy", &p) && p.ret != 0;
     if (n < 16) { cacheP[n] = other; cacheR[n] = r; ++n; }
     return r;
+}
+
+// ------------------------------------------------------------------ more vibration (each its own switch in the RCVR menu)
+// Jumping and landing (harder the further you fell), your shots landing on an enemy (a tick in the gun hand, two for a
+// kill), explosions near you (harder and longer the nearer), and footsteps (a light tap at each step, alternate hands,
+// harder running). All under "Vibration" (Haptics), and scaled by "Extra vibration strength".
+static double g_pawnSince = 0.0;           // when the pawn you play last changed (a level's own effects as it starts: not felt)
+static unsigned short HapUs(float k)       // 0..1 -> a pulse's length (SteamVR's strength), times the strength setting
+{
+    float v = k * g_cfg.hapticStrength;
+    if (!(v > 0.0f)) return 0;
+    if (v > 1.0f) v = 1.0f;
+    return (unsigned short)(250.0f + 3749.0f * v);
+}
+// Your shots landing: an enemy whose health or shields went down since the last frame, with you as the one that last
+// hit it (Pawn.LastHitBy - the game's own record; a projectile or explosion counts as its instigator's). One gone from
+// the controllers' list since (killed: its controller let go of it) with no health left counts as a kill.
+struct HitSeen { void* pawn; float health, shields; };
+static HitSeen g_hitSeen[64];
+static int     g_nHitSeen = 0;
+static void HitHaptics()
+{
+    MeleeOffs* m = MOffs();
+    static int offBy = -2;
+    if (offBy == -2) { offBy = UE2_PropOffsetIn("Pawn", "LastHitBy"); if (offBy < 0x28 || offBy > 0x2000) offBy = -1; }
+    void* pc = g_lastPC;
+    static unsigned gen = 0;
+    if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); g_nHitSeen = 0; }   // (a level gone: its pawns with it)
+    if (!m || offBy < 0 || !pc || !UE2_IsLive(pc)) { g_nHitSeen = 0; return; }
+    void* me = *(void**)((uint8_t*)pc + m->ctrlPawn);
+    void* level = *(void**)((uint8_t*)pc + m->level);
+    if (!me || !level || !UE2_IsLive(level)) { g_nHitSeen = 0; return; }
+    HitSeen now[64]; int n = 0;
+    int hits = 0, kills = 0; void* hitWho = nullptr; float hitFrom = 0.0f, hitTo = 0.0f;
+    auto byMe = [&](void* p) { return !IsBadReadPtr((uint8_t*)p + offBy, 4) && *(void**)((uint8_t*)p + offBy) == me; };
+    void* c = *(void**)((uint8_t*)level + m->ctrlList);
+    for (int guard = 0; c && guard < 256 && n < 64; ++guard) {
+        if (!UE2_IsLive(c)) break;
+        void* p = *(void**)((uint8_t*)c + m->ctrlPawn);
+        c = *(void**)((uint8_t*)c + m->nextCtrl);
+        if (!p || p == me || !UE2_IsLive(p)) continue;
+        HitSeen& h = now[n++];
+        h.pawn = p; h.health = FAt(p, m->health); h.shields = m->shields > 0 ? FAt(p, m->shields) : 0.0f;
+        for (int i = 0; i < g_nHitSeen; ++i) {
+            if (g_hitSeen[i].pawn != p) continue;
+            const HitSeen& o = g_hitSeen[i];
+            g_hitSeen[i].pawn = nullptr;                              // (seen: not one that's gone)
+            const bool hurt = h.health < o.health - 0.01f || h.shields < o.shields - 0.01f;
+            if (hurt && byMe(p) && IsEnemyOf(me, p)) {
+                ++hits; hitWho = p; hitFrom = o.health; hitTo = h.health;
+                if (h.health <= 0.0f && o.health > 0.0f) ++kills;
+            } else if (hurt && NowSec() - g_rightShotT < 0.6) {      // (just after you fired: whose hit the game says it was)
+                static int dl = 0;
+                if (dl < 6) {
+                    ++dl;
+                    void* by = IsBadReadPtr((uint8_t*)p + offBy, 4) ? nullptr : *(void**)((uint8_t*)p + offBy);
+                    char cn[64] = "?", bn[64] = "none"; UE2_ClassName(p, cn, sizeof(cn)); if (by) UE2_ClassName(by, bn, sizeof(bn));
+                    Log("Vibration: %s hurt just after you fired, but the game has it last hit by %s - not felt as yours", cn, bn);
+                }
+            }
+            break;
+        }
+    }
+    for (int i = 0; i < g_nHitSeen; ++i) {                            // gone from the list: killed by you? (a dead pawn
+        void* p = g_hitSeen[i].pawn;                                  //  may not answer IsEnemy; your squad can't die)
+        if (!p || !UE2_IsLive(p) || g_hitSeen[i].health <= 0.0f) continue;
+        if (FAt(p, m->health) <= 0.0f && byMe(p) && !ObjIs(p, "Commando")) { ++hits; ++kills; hitWho = p; hitFrom = g_hitSeen[i].health; hitTo = FAt(p, m->health); }
+    }
+    memcpy(g_hitSeen, now, sizeof(HitSeen) * (size_t)n); g_nHitSeen = n;
+    if (!hits) return;
+    int h1 = g_cfg.leftHanded ? 0 : 1;                                // the gun hand (and the other's pistol too)
+    for (int h = 0; h < 2; ++h) {
+        if (h != h1 && !DualActive()) continue;
+        if (kills) { Buzz(h, HapUs(1.0f), 0.035); BuzzLater(h, 0.09, HapUs(1.0f), 0.035); }
+        else Buzz(h, HapUs(0.7f), 0.022);
+    }
+    static int logs = 0;
+    if (logs++ < 12) {
+        char cn[64] = "?"; UE2_ClassName(hitWho, cn, sizeof(cn));
+        Log("Vibration: your hit on %s (health %.0f -> %.0f)%s", cn, hitFrom, hitTo, kills ? " - a kill" : "");
+    }
+}
+// Jumping, landing and footsteps: the pawn's Physics (walking 1, falling 2) and Velocity, once a frame.
+static void MoveHaptics(float dt)
+{
+    static int offPhys = -2, offVel = -2;
+    if (offPhys == -2) {
+        offPhys = UE2_PropOffsetIn("Actor", "Physics");  if (offPhys < 0x28 || offPhys > 0x2000) offPhys = -1;
+        offVel  = UE2_PropOffsetIn("Actor", "Velocity"); if (offVel  < 0x28 || offVel  > 0x2000) offVel  = -1;
+    }
+    static void* lastPawn = nullptr;
+    static int lastPhys = -1; static float minVz = 0.0f; static double fallT0 = 0.0;
+    static float stepDist = 0.0f; static int foot = 0;
+    void* pawn = g_viewActor;
+    double now = NowSec();
+    if (pawn != lastPawn) { lastPawn = pawn; g_pawnSince = now; lastPhys = -1; stepDist = 0.0f; }
+    if (!pawn || offPhys < 0 || offVel < 0 || !InWalkingView() || !UE2_IsLive(pawn) || IsBadReadPtr((uint8_t*)pawn + offVel, 12)) { lastPhys = -1; return; }
+    const int phys = *((uint8_t*)pawn + offPhys);
+    const FVector v = *(const FVector*)((uint8_t*)pawn + offVel);
+    const float ws = g_cfg.worldScale > 1.0f ? g_cfg.worldScale : 95.0f;
+    if (lastPhys == 1 && phys == 2) {                                 // off the ground: jumping (up), or off an edge
+        fallT0 = now; minVz = v.Z;
+        if (g_cfg.hapticJump && v.Z > 120.0f) { BuzzAtLeast(0, HapUs(0.35f), 0.045); BuzzAtLeast(1, HapUs(0.35f), 0.045); }
+    }
+    if (phys == 2 && v.Z < minVz) minVz = v.Z;
+    if (lastPhys == 2 && phys == 1 && g_cfg.hapticJump) {             // landed: as hard as you came down
+        const float impact = -minVz;                                  // (units a second, at the last frame in the air)
+        if (impact > 220.0f && now - fallT0 > 0.15) {
+            float k = (impact - 220.0f) / 700.0f; if (k > 1.0f) k = 1.0f;
+            BuzzAtLeast(0, HapUs(0.3f + 0.7f * k), 0.04 + 0.10 * k); BuzzAtLeast(1, HapUs(0.3f + 0.7f * k), 0.04 + 0.10 * k);
+            static int logs = 0;
+            if (logs++ < 6) Log("Vibration: landed at %.1f m/s (%.0f%%)", impact / ws, 100.0f * (0.3f + 0.7f * k));
+        }
+    }
+    lastPhys = phys;
+    // footsteps: a stride's ground covered on foot (longer running), a tap in one hand then the other
+    const float sp = sqrtf(v.X * v.X + v.Y * v.Y);
+    if (!g_cfg.hapticFootsteps || phys != 1 || sp < 30.0f) { stepDist = 0.0f; return; }
+    float run = (sp - 120.0f) / 280.0f; if (run < 0.0f) run = 0.0f; if (run > 1.0f) run = 1.0f;
+    const float stride = (0.70f + 0.35f * run) * ws;
+    if (stepDist == 0.0f) stepDist = 0.5f * stride;                   // (the first step half a stride after you set off)
+    stepDist += sp * dt;
+    if (stepDist >= stride) {
+        stepDist = fmodf(stepDist, stride);
+        if (stepDist == 0.0f) stepDist = 0.001f;
+        foot ^= 1;
+        const unsigned short us = HapUs(0.12f + 0.30f * run);         // one pulse now (unless that hand has a stronger buzz on)
+        if (us && !(NowSec() < g_buzzUntil[foot] && g_buzzUs[foot] > us)) Pulse(foot, us);
+    }
+}
+static void ExtraHaptics(float dt)
+{
+    if (!g_cfg.haptics || !VR_Ready()) return;
+    MoveHaptics(dt);
+    if (g_cfg.hapticHits && !g_scriptedNow) HitHaptics(); else g_nHitSeen = 0;
+}
+// An explosion's effect the game just spawned (ue2.cpp: an Emitter named ...Explo... or ...Blast...), size 1 small,
+// 2 a grenade's, 3 large: felt in both hands, harder and longer the nearer it is.
+void Motion_Explosion(const FVector& at, int size)
+{
+    if (!g_cfg.haptics || !g_cfg.hapticExplosions || !VR_Ready() || !g_haveEye || size <= 0) return;
+    if (NowSec() - g_pawnSince < 3.0) return;                         // (a level's own effects as it starts)
+    const float ws = g_cfg.worldScale > 1.0f ? g_cfg.worldScale : 95.0f;
+    const float dx = at.X - g_bodyEye.X, dy = at.Y - g_bodyEye.Y, dz = at.Z - g_bodyEye.Z;
+    const float d = sqrtf(dx * dx + dy * dy + dz * dz) / ws;          // metres
+    const float range = size >= 3 ? 45.0f : size == 1 ? 10.0f : 25.0f, full = size >= 3 ? 6.0f : 2.0f;
+    if (!(d < range)) return;
+    float k = d <= full ? 1.0f : 1.0f - (d - full) / (range - full);
+    k *= k;                                                           // (falls off quickly with distance)
+    if (size == 1) k *= 0.6f;
+    if (k < 0.04f) return;
+    const unsigned short us = HapUs(0.25f + 0.75f * k);
+    const double sec = 0.06 + 0.30 * k;
+    BuzzAtLeast(0, us, sec); BuzzAtLeast(1, us, sec);
+    static int logs = 0;
+    if (logs++ < 10) Log("Vibration: an explosion %.1f m away (%.0f%%, %.2f s)", d, 100.0f * (0.25f + 0.75f * k), sec);
 }
 // The game's own knife hit (Weapon.DoMeleeAttack: a trace from your eye along your aim, MeleeRange long),
 // aimed at the spot on the enemy you struck, long enough to reach it. Blood / sparks, bone damage and
@@ -1314,6 +1542,7 @@ static void BodyCal_Update()
 }
 
 // ---- the laser pointer for menus (laser.cpp): the RCVR menu open, or the game's menus on the virtual screen
+static unsigned g_menuKeys = 0;                      // the stick's presses on the game's menus (Motion_MenuKeysSent)
 static int LaserPump()
 {
     int target = Menu_IsOpen() ? LASER_MENU : VR_InScreenMode() ? LASER_SCREEN : LASER_OFF;
@@ -1332,6 +1561,7 @@ static int LaserPump()
     return Laser_Frame(target, lh, 1);
 }
 void Motion_MenuClick(bool down) { HoldKey(IK_LeftMouse, down); }     // (only into the game's own window: HoldKey)
+unsigned Motion_MenuKeysSent() { return g_menuKeys; }
 void Motion_LaserTick(int hand, unsigned short us) { if (hand == 0 || hand == 1) Pulse(hand, us); }
 
 void Motion_PumpInput(void* engine, void* viewport)
@@ -1341,6 +1571,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     if (!g_cfg.motionControls || !VR_Ready()) return;
     ServiceTaps();
     if (!GameHasFocus()) ReleaseAll();
+    if (Bindings_Update()) ReleaseAll();             // (a key RCVR presses moved with the game's own bindings: none left held)
 
     bool left = g_cfg.leftHanded;
     {
@@ -1469,7 +1700,10 @@ void Motion_PumpInput(void* engine, void* viewport)
         float sx = fabsf(rx) > fabsf(lx) ? rx : lx, sy = fabsf(ry) > fabsf(ly) ? ry : ly;
         int dir = sy > 0.6f ? IK_Up : sy < -0.6f ? IK_Down : sx < -0.6f ? IK_Left : sx > 0.6f ? IK_Right : 0;
         DWORD now = GetTickCount();
-        if (dir && (dir != lastDir || now >= nextRepeat)) { TapKey(dir); nextRepeat = now + (dir != lastDir ? 400 : 140); }
+        if (dir && (dir != lastDir || now >= nextRepeat)) {
+            TapKey(dir); nextRepeat = now + (dir != lastDir ? 400 : 140);
+            ++g_menuKeys;                            // (the laser lets go of the game's mouse: laser.cpp)
+        }
         lastDir = dir;
         bool trigEnter = !g_cfg.laserPointer || !Laser_Working();     // (with the laser, the trigger clicks where it points)
         if (eA.pressed || (trigEnter && eRTrig.pressed)) TapKey(IK_Enter);
@@ -1554,18 +1788,18 @@ void Motion_PumpInput(void* engine, void* viewport)
     static bool lclickUsed = false;
     if (eLClick.pressed) lclickUsed = false;
     bool orderMode = eLClick.down || downed;
-    int order = 0;
+    int order = -1;                                          // (the game's F1-F4 out of the box: g_keyOrder, bindings.cpp)
     if (orderMode) {
-        if (eRUp.pressed    || (downed && eLUp.pressed))    order = 0x70;   // F1 Search & Destroy
-        if (eRLeft.pressed  || (downed && eLLeft.pressed))  order = 0x71;   // F2 Form Up
-        if (eRRight.pressed || (downed && eLRight.pressed)) order = 0x72;   // F3 Secure Position
-        if (eRDown.pressed  || (downed && eLDown.pressed))  order = 0x73;   // F4 Recall
+        if (eRUp.pressed    || (downed && eLUp.pressed))    order = 0;      // F1 Search & Destroy
+        if (eRLeft.pressed  || (downed && eLLeft.pressed))  order = 1;      // F2 Form Up
+        if (eRRight.pressed || (downed && eLRight.pressed)) order = 2;      // F3 Secure Position
+        if (eRDown.pressed  || (downed && eLDown.pressed))  order = 3;      // F4 Recall
     }
-    if (order) {
-        TapKey(order); lclickUsed = true;
+    if (order >= 0) {
+        TapKey(g_keyOrder[order]); lclickUsed = true;
         static int ol = 0;
         static const char* nm[4] = { "Search & Destroy", "Form Up", "Secure Position", "Recall" };
-        if (ol++ < 12) Log("Squad order: %s%s", nm[order - 0x70], downed ? " (while down)" : "");
+        if (ol++ < 12) Log("Squad order: %s%s", nm[order], downed ? " (while down)" : "");
     }
     bool& crouch = g_crouchToggle;
     if (eLClick.released && !lclickUsed) crouch = !crouch;  // left stick click (tap): crouch toggle
@@ -1609,14 +1843,15 @@ void Motion_PumpInput(void* engine, void* viewport)
         if (firing && !wasFiring) g_rightShotT = NowSec();
         wasFiring = firing;
     }
+    ExtraHaptics(dt);                                        // jumping and landing, your hits, footsteps (explosions: Motion_Explosion)
 
     if (!orderMode) {
         if (Scope_Engaged() && Scope_HaveImage()) {          // looking through the sniper scope: right stick up/down zooms
             if (eRUp.pressed)   Scope_ZoomStep(+1);
             if (eRDown.pressed) Scope_ZoomStep(-1);
         } else if (g_cfg.stickWeaponSwitch) {                // right stick up/down: next / previous weapon (unless turned off)
-            if (eRUp.pressed)   TapKey(IK_WheelUp);
-            if (eRDown.pressed) TapKey(IK_WheelDown);
+            if (eRUp.pressed)   TapKey(g_keyNextWeapon);         // (the mouse wheel out of the box)
+            if (eRDown.pressed) TapKey(g_keyPrevWeapon);
         }
     }
 
@@ -1637,7 +1872,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     // ---- movement: left stick, relative to where you look (or the left hand), in the aim frame
     float mag = sqrtf(lx * lx + ly * ly);
     g_moveOn = false;
-    if (mag < 0.15f) { g_moveX = g_moveY = 0; HoldKey(IK_Shift, false); }
+    if (mag < 0.15f) { g_moveX = g_moveY = 0; HoldKey(g_keyWalk, false); }
     else {
         float m = (mag - 0.15f) / 0.85f; if (m > 1) m = 1;
         float stickAng = atan2f(lx, ly);                     // 0 = forward, + = right
@@ -1656,12 +1891,46 @@ void Motion_PumpInput(void* engine, void* viewport)
         g_moveY = cosf(rel) * m; g_moveX = sinf(rel) * m;
         g_moveOn = true; g_moveRoomYaw = refYaw + stickAng; g_moveWorldYaw = g_moveRoomYaw + g_bodyYaw;   // (the full body's legs)
         g_moveStick = headOk ? atan2f(sinf(refYaw + stickAng - headYaw), cosf(refYaw + stickAng - headYaw)) : stickAng;
-        HoldKey(IK_Shift, m < 0.5f);                         // gentle push: walk
+        HoldKey(g_keyWalk, m < 0.5f);                        // gentle push: walk (Shift out of the box)
     }
     if (g_offBaseY < 0) {                                     // no analog axes: digital WASD
         HoldKey('W', g_moveY >  0.38f); HoldKey('S', g_moveY < -0.38f);
         HoldKey('D', g_moveX >  0.38f); HoldKey('A', g_moveX < -0.38f);
     }
+}
+
+// The game's units for a body-sized distance at your Head & hand scale (WorldScale): 1 at 95, the game's own. Your head
+// and hands are drawn at that scale, so a distance in front of them (how near the crosshair comes) goes with it.
+static float BodyUnits() { return g_cfg.worldScale > 1.0f ? g_cfg.worldScale / 95.0f : 1.0f; }
+static float ExactGunK();
+static bool DrawnMuzzle(int hand, V3& out);
+// Where the shots leave the gun: the muzzle of the model in your hand, as it's drawn (DrawnMuzzle, below with the
+// guns' models). Without one to measure (the first-person gun), this far in front of your hand along the barrel:
+// MuzzleForward is for the gun as it's drawn at 95 in your own hand's size; the gun is drawn bigger or smaller with
+// your Head & hand scale, your glove size and the full body's own hands, and so is this. (v143: the shots left from
+// this line through your palm - below the barrel, and short of its end with the full body's bigger guns.)
+static float MuzzleFwd()
+{
+    float ref = 95.0f * Hands_UnitMetres(), k = ExactGunK();     // world units per model unit: as drawn, and at 95
+    float r = (ref > 0.0f && k > 0.0f) ? k / ref : BodyUnits();
+    if (!(r > 0.1f)) r = 0.1f;
+    if (r > 4.0f) r = 4.0f;
+    return g_cfg.muzzleForward * r;
+}
+// What the gun points at, as far down the barrel line as the game's trace (from your eye, along the aim) found it:
+// its depth past the muzzle. The crosshair is drawn there, so both eyes see it on what you aim at, and the sniper scope
+// converges there. It used to go that far past the muzzle - as far behind the target as your hand and barrel are in
+// front of your eyes (some 60 cm at 95, more at a smaller Head & hand scale): two crosshairs on a near enemy.
+// Never nearer than 40 units (at 95) in front of the muzzle, nor past 10000.
+static float AimDepth(void* pc, V3 muzzle, V3 Fw)
+{
+    float t = 2000.0f;
+    FVector hit;
+    if (UE2_TargetLocation(pc, hit)) t = dot(sub(v3(hit.X, hit.Y, hit.Z), muzzle), Fw);
+    float lo = 40.0f * BodyUnits();
+    if (!(t > lo)) t = lo;                                   // (also a NaN)
+    if (t > 10000.0f) t = 10000.0f;
+    return t;
 }
 
 // The aim for this tick. Preferred: shots start at the gun muzzle (we rewrite the weapon's
@@ -1683,7 +1952,8 @@ static bool AimRotation(FRotator& out)
         V3 X = v3(cosf(pitch) * cosf(yaw), cosf(pitch) * sinf(yaw), sinf(pitch));
         V3 Y = v3(-sinf(yaw), cosf(yaw), 0);
         V3 Z = v3(-sinf(pitch) * cosf(yaw), -sinf(pitch) * sinf(yaw), cosf(pitch));
-        V3 muzzle = add(hand, mul(Fw, g_cfg.muzzleForward));
+        V3 muzzle;
+        if (!DrawnMuzzle(1, muzzle)) muzzle = add(hand, mul(Fw, MuzzleFwd()));
         V3 d = sub(muzzle, eye);
         FVector* fo = (FVector*)((uint8_t*)g_weaponActor + g_offFireOffset);
         fo->X = dot(d, X); fo->Y = dot(d, Y); fo->Z = dot(d, Z);
@@ -1904,7 +2174,7 @@ void Motion_PlayerTickPre(void* pc, float dt)
         for (int i = 0; i < g_numWcfg; ++i) {
             WeaponCfg& w = g_wcfg[i];
             w.sm = nullptr; w.verts = nullptr; w.nVerts = 0; w.vStride = 0; w.vertsTried = false; w.bboxTried = false;
-            w.handleTried = false;
+            w.handleTried = false; w.muzzleTried = false;
         }
     }
     if (!g_axesTried && !VR_InScreenMode()) {          // (in a level, not the menu's: as when the HUD was what started it)
@@ -1963,8 +2233,9 @@ static uint32_t TargetColor(uint8_t t)
     }
 }
 
-// Crosshair on the gun: the game traces from the eye along the barrel direction; the shot
-// leaves the muzzle along that same direction, so it lands that far down the barrel line.
+// Crosshair on the gun: the game traces from the eye along the barrel direction; the shot leaves the muzzle along that
+// same direction, so it lands on the barrel line, as deep as what the trace found (AimDepth).
+// Crosshair off: none at all - the game's own (in the middle of your view) stays hidden while HideGameCrosshair is on.
 static void UpdateCrosshair(void* pc)
 {
     FVector none = { 0, 0, 0 };
@@ -1974,43 +2245,51 @@ static void UpdateCrosshair(void* pc)
                                                           // or the game is scripting you - a cutscene, a briefing: no crosshair
     else {
     V3 Fw = ToWorldDir(F);
-    V3 muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, g_cfg.muzzleForward));
-    V3 eye = v3(g_bodyEye.X, g_bodyEye.Y, g_bodyEye.Z);
-    float t = 2000.0f;
-    FVector hit;
-    if (UE2_TargetLocation(pc, hit)) t = dot(sub(v3(hit.X, hit.Y, hit.Z), eye), Fw);
-    if (t < 40.0f) t = 40.0f;
-    if (t > 10000.0f) t = 10000.0f;
+    V3 muzzle;
+    if (!DrawnMuzzle(1, muzzle)) muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
+    float t = AimDepth(pc, muzzle, Fw);
     g_aimDist = t;                                       // (the sniper scope converges on it)
     V3 p = add(muzzle, mul(Fw, t));
     FVector pos = { p.x, p.y, p.z };
 
     uint32_t col = g_offTargetType >= 0 ? TargetColor(*((uint8_t*)pc + g_offTargetType)) : TargetColor(0);
-    VR_SetReticle(g_cfg.crosshair && !(Scope_Engaged() && Scope_HaveImage()), pos, col);   // through the scope: its reticle instead
     // the rocket launcher's lock-on: the ring the game draws round the middle of your view, round this crosshair instead
-    float ring = 0.0f; uint32_t ringCol = 0;
-    if (g_weaponActor && GetTickCount() - g_weaponSeenMs < 300 && RlLockRing(g_weaponActor, col, ring, ringCol)) VR_SetReticleLock(ring, ringCol);
+    // (with the crosshair off, the ring alone - round where the gun points)
+    float ring = 0.0f; uint32_t ringCol = 0; bool locking = false;
+    if (g_weaponActor && GetTickCount() - g_weaponSeenMs < 300 && RlLockRing(g_weaponActor, col, ring, ringCol, &locking)) VR_SetReticleLock(ring, ringCol);
     else VR_SetReticleLock(0.0f, 0);
+    bool lockRing = ring > 0.0f && locking && g_cfg.hideGameCrosshair;
+    VR_SetReticle((g_cfg.crosshair || lockRing) && !(Scope_Engaged() && Scope_HaveImage()), pos, col,   // through the scope:
+                  !g_cfg.crosshair);                                                                       //  its reticle instead
     }
-    if (!g_cfg.crosshair) return;                       // (without ours, the game's own crosshair stays)
-
+    // The game's own crosshair - in the middle of your view, where your head points, not the gun - is hidden whether or
+    // not ours is drawn (HideGameCrosshair): Crosshair off is then no crosshair at all. (It used to come back with ours
+    // off.) HideGameCrosshair off puts the weapon's own back at once.
     // Remember the weapon's crosshair textures so the HUD draw hook can skip them.
     bool weaponFresh = g_weaponActor && GetTickCount() - g_weaponSeenMs < 300;
     void* was[2] = { g_hideMat[0], g_hideMat[1] };
     struct GenBump { void** w; ~GenBump() { if (w[0] != g_hideMat[0] || w[1] != g_hideMat[1]) ++g_hideGen; } } bump = { was };
     g_hideMat[0] = g_hideMat[1] = nullptr;
-    if (g_cfg.hideGameCrosshair && weaponFresh) {
+    if (weaponFresh) {
         int offs[2] = { g_offReticle, -1 };              // (the rocket launcher's lock-on ring: below)
+        static void* origW[8]; static void* origM[8][2]; static int nOrig = 0; static unsigned gen = 0;
+        if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); nOrig = 0; }
+        int k = 0;
+        for (; k < nOrig; ++k) if (origW[k] == g_weaponActor) break;
+        if (k == nOrig && g_cfg.hideGameCrosshair && nOrig < 8) { origW[nOrig] = g_weaponActor; origM[nOrig][0] = origM[nOrig][1] = nullptr; ++nOrig; }
         for (int i = 0; i < 2; ++i) {
             if (offs[i] < 0) continue;
             void** slot = (void**)((uint8_t*)g_weaponActor + offs[i]);
             void* m = *slot;
+            if (!g_cfg.hideGameCrosshair) {              // the game's back: the reticle the weapon had, put back on it
+                if (!m && k < nOrig && origM[k][i] && UE2_IsLive(origM[k][i])) {
+                    *slot = origM[k][i];
+                    Log("Weapon %s put back - the game's own crosshair shows again", i ? "lock-on ring" : "reticle");
+                }
+                if (k < nOrig) origM[k][i] = nullptr;
+                continue;
+            }
             // Remember the texture, then clear the weapon's reticle so the game has no crosshair to draw.
-            static void* origW[8]; static void* origM[8][2]; static int nOrig = 0; static unsigned gen = 0;
-            if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); nOrig = 0; }
-            int k = 0;
-            for (; k < nOrig; ++k) if (origW[k] == g_weaponActor) break;
-            if (k == nOrig && nOrig < 8) { origW[nOrig] = g_weaponActor; origM[nOrig][0] = origM[nOrig][1] = nullptr; ++nOrig; }
             if (m && !IsBadReadPtr(m, 0x30)) {
                 char cls[64] = "";
                 if (!UE2_ClassName(m, cls, sizeof(cls))) continue;
@@ -2175,20 +2454,16 @@ static void UpdateLeftCrosshair(void* pc, int offRot)
     FVector none = { 0, 0, 0 };
     if (!g_cfg.crosshair || !g_haveEye || !DualActive() || g_scriptedNow) { VR_SetReticle2(false, none, 0); return; }
     V3 Fw = ToWorldDir(g_hand[0].aim.F);
-    V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, g_cfg.muzzleForward));
-    V3 eye = v3(g_bodyEye.X, g_bodyEye.Y, g_bodyEye.Z);
+    V3 muzzle;
+    if (!DrawnMuzzle(0, muzzle)) muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
     FRotator* r = (FRotator*)((uint8_t*)pc + offRot);
     FRotator save = *r;
     r->Yaw = Norm16(ToRot(atan2f(Fw.y, Fw.x)));
     r->Pitch = Norm16(ToRot(atan2f(Fw.z, sqrtf(Fw.x * Fw.x + Fw.y * Fw.y))));
     r->Roll = 0;
-    float t = 2000.0f;
-    FVector hit;
-    if (UE2_TargetLocation(pc, hit)) t = dot(sub(v3(hit.X, hit.Y, hit.Z), eye), Fw);
+    float t = AimDepth(pc, muzzle, Fw);
     uint8_t type = LeftTargetType(pc);                      // still aimed down the left barrel
     *r = save;
-    if (t < 40.0f) t = 40.0f;
-    if (t > 10000.0f) t = 10000.0f;
     V3 p = add(muzzle, mul(Fw, t));
     FVector pos = { p.x, p.y, p.z };
     VR_SetReticle2(true, pos, TargetColor(type));
@@ -2581,10 +2856,40 @@ static bool FindVerts(WeaponCfg* w)
     return false;
 }
 
+// The underside from the game's own model (art.cpp MakeUnders: from its triangles), where it's been read: the lowest
+// point of its surface under its centre line at that place along the barrel, in the frame the vertices below are in
+// (socket guns: the commando's grip frame). The nearest vertices alone could be the top of the gun or inside it, where
+// a long face has its corners far either side - that put your other hand in the gun. False: not read (yet), or not a
+// gun RCVR reads, or not one held barrel +X, top +Z.
+static bool GunUndersideArt(WeaponCfg* w, float alongU, float& bottom, float& centre)
+{
+    if (!(Art_Ready() & ART_UNDER) || !w->sm || w->mf != 0 || w->mu != 4) return false;
+    if (w->underSm != w->sm) {
+        w->underSm = w->sm; w->underIdx = -1;
+        const char* nm = UE2_IsLive(w->sm) ? UE2_ObjName(w->sm) : nullptr;
+        for (int i = 0; nm && i < g_art.nUnder && i < kNumUnder; ++i) if (_stricmp(nm, g_art.under[i].mesh) == 0) { w->underIdx = i; break; }
+        static int logs = 0;
+        if (logs++ < 16) Log("Two-handed: '%s' - your other hand holds it under %s", w->name,
+                             w->underIdx >= 0 ? "its model's own underside (read from the game's files)" : "its nearest vertices (a model RCVR doesn't read)");
+    }
+    if (w->underIdx < 0) return false;
+    const GunUnder& u = g_art.under[w->underIdx];
+    const float s = w->socket ? w->sockS : 1.0f;
+    if (!(s > 0.0f) || u.n < 2 || !(u.step > 0.0f)) return false;
+    const float tx = w->socket ? w->sockT[0] : 0.0f, ty = w->socket ? w->sockT[1] : 0.0f, tz = w->socket ? w->sockT[2] : 0.0f;
+    float f = ((alongU - tx) / s - u.x0) / u.step;
+    if (f < 0.0f) f = 0.0f;
+    if (f > (float)(u.n - 1)) f = (float)(u.n - 1);
+    int i = (int)f; if (i > u.n - 2) i = u.n - 2;
+    const float z = u.z[i] < u.z[i + 1] ? u.z[i] : u.z[i + 1];   // (the lower of the two either side: never up into a step)
+    bottom = s * z + tz; centre = s * u.yc + ty;
+    return true;
+}
 // Bottom of the gun (along its 'up' mesh axis) and its side-to-side centre, around a point `alongU`
 // mesh units in front of the grip. Both returned in mesh units, in the gun's up / right directions.
 static bool GunUnderside(WeaponCfg* w, float alongU, float& bottom, float& centre)
 {
+    if (GunUndersideArt(w, alongU, bottom, centre)) return true;
     if (!FindVerts(w)) return false;
     int a = w->mf / 2, u = w->mu / 2, c = 3 - a - u;
     float sa = (w->mf & 1) ? -1.0f : 1.0f, su = (w->mu & 1) ? -1.0f : 1.0f;
@@ -2676,6 +2981,75 @@ static int ExactGrip(const WeaponCfg* w)
 }
 
 static WeaponCfg* HeldCfg() { return (g_weaponName[0] && strncmp(g_weaponName, "3P.", 3) == 0) ? GetWeaponCfg(g_weaponName) : nullptr; }
+
+// The middle of a gun's muzzle, from its model: its front - the furthest point along the barrel with a few vertices
+// within a couple of units behind it (the heavy repeater has a lone spike 38 units past its barrel) - and the middle of
+// those vertices across and up (their medians: a part beside the barrel's end doesn't pull it sideways). Mesh units in
+// the frame its vertices are in: forward along the barrel, right, up. Measured once per model. The shots used to leave
+// from a line through your palm (MuzzleFwd): on the DC-17m 14 units under its barrel, and short of its end.
+static int CmpF(const void* a, const void* b) { float x = *(const float*)a, y = *(const float*)b; return x < y ? -1 : x > y ? 1 : 0; }
+static bool GunMuzzle(WeaponCfg* w, float& fwd, float& right, float& up)
+{
+    if (w->muzzleTried) { fwd = w->muzF; right = w->muzR; up = w->muzU; return w->haveMuzzle; }
+    if (strncmp(w->name, "3P.", 3) != 0 || !w->haveBox || w->mf < 0 || w->mu < 0) return false;
+    if (!FindVerts(w)) return false;                       // (not read yet in this level: again later)
+    w->muzzleTried = true; w->haveMuzzle = false;
+    const int a = w->mf / 2, u = w->mu / 2, c = 3 - a - u;
+    const float sa = (w->mf & 1) ? -1.0f : 1.0f, su = (w->mu & 1) ? -1.0f : 1.0f;
+    const int cw = (a + 1) % 3 == u ? 1 : -1;              // (the third mesh axis into the gun's right, as GunUnderside)
+    const float sc = -(float)cw * sa * su;
+    const float L = w->bmax[a] - w->bmin[a];
+    const float win = fmaxf(1.0f, 0.03f * L);
+    auto at = [&](int i) { return (const float*)(w->verts + (size_t)i * w->vStride); };
+    float front = 1e30f;                                   // (below this: the next one down)
+    bool found = false;
+    for (int tries = 0; tries < 64 && !found; ++tries) {
+        float f = -1e30f;
+        for (int i = 0; i < w->nVerts; ++i) { const float al = at(i)[a] * sa; if (al < front && al > f) f = al; }
+        if (!(f > -1e29f)) break;
+        int n = 0;
+        for (int i = 0; i < w->nVerts && n < 3; ++i) { const float al = at(i)[a] * sa; if (al <= f && al >= f - win) ++n; }
+        front = f;
+        found = n >= 3;
+    }
+    static float hs[512], rs[512];
+    int n = 0;
+    if (found)
+        for (int i = 0; i < w->nVerts && n < 512; ++i) {
+            const float* v = at(i);
+            const float al = v[a] * sa;
+            if (al > front || al < front - win) continue;
+            hs[n] = v[u] * su; rs[n] = v[c] * sc; ++n;
+        }
+    if (n < 3) { Log("3P weapon '%s': its muzzle couldn't be found on its model - the shots leave %.0f units in front of your hand",
+                     w->name, MuzzleFwd()); return false; }
+    qsort(hs, (size_t)n, sizeof(float), CmpF); qsort(rs, (size_t)n, sizeof(float), CmpF);
+    w->muzF = front; w->muzR = rs[n / 2]; w->muzU = hs[n / 2];
+    w->haveMuzzle = true;
+    float hA = 0.0f, hU = 0.0f;
+    const bool hd = GunHandle(w, hA, hU);
+    Log("3P weapon '%s': muzzle %.1f units in front of %s and %.1f %s it, %.1f to the side (%d vertices at its front) - "
+        "the shots leave from there", w->name, w->muzF - (hd ? hA : 0.0f), hd ? "its handle" : "the model's origin",
+        fabsf(w->muzU - (hd ? hU : 0.0f)), w->muzU >= (hd ? hU : 0.0f) ? "above" : "below", w->muzR, n);
+    fwd = w->muzF; right = w->muzR; up = w->muzU;
+    return true;
+}
+// The muzzle of the gun in a hand as it's drawn (world: 1 the gun hand, 0 the second pistol), a unit in front of it -
+// where its shots leave, and the line the crosshair and the scope go by. False: no model to find it on (the
+// first-person gun, a model not read yet) - then MuzzleFwd() in front of the hand.
+static bool DrawnMuzzle(int hand, V3& out)
+{
+    WeaponCfg* w = HeldCfg();
+    if (!w || !g_cfg.thirdPersonWeapon) return false;
+    float f, r, u;
+    if (!GunMuzzle(w, f, r, u)) return false;
+    V3 gF, gR, gU, gO;
+    if (!GunWorldHand(w, hand, gF, gR, gU, gO)) return false;
+    const float k = w->scale * g_gameDS;                   // world units per mesh unit, as it's drawn
+    if (!(k > 0.0f) || k > 50.0f) return false;
+    out = add(gO, add(add(mul(gF, (f + 1.0f) * k), mul(gR, r * k)), mul(gU, u * k)));
+    return true;
+}
 static bool LeftHandleVec(WeaponCfg* w, V3& hv)
 {
     if (!w || !w->socket || w->sockLGrip <= 0 || g_cfg.leftHanded || !w->haveBox || ExactGrip(w) < 0) return false;
@@ -3343,8 +3717,8 @@ static void DualUpdate(float dt)
     if (g_leftCharge < 1.0f) { if (eLTrig.pressed) Buzz(0, 600, 0.02); return; }
 
     V3 Fw = ToWorldDir(g_hand[0].aim.F);
-    V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, g_cfg.muzzleForward));
-    {   // from the end of the barrel you see
+    V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
+    if (!DrawnMuzzle(0, muzzle)) {   // from the end of the barrel you see (its middle; else the model's box)
         WeaponCfg* w = GetWeaponCfg(g_weaponName);
         V3 gF, gR, gU, gO;
         if (w->haveBox && w->mf >= 0 && w->mu >= 0 && GunWorldHand(w, 0, gF, gR, gU, gO)) {
@@ -3912,10 +4286,12 @@ static int RlLockReticleOff() { return RlOffsets() ? g_rlo.lockRet : -1; }
 // Its lock-on, as the helmet shows it round the middle of your view - a ring at twice its size, at half strength in the
 // crosshair's colour, shrinking to its own size as a lock-on nears (the trigger held on an enemy), light red once it's
 // locked on and flashing once it's locked on a second time - shown round your gun's crosshair instead: the ring's size
-// (times the crosshair's) and colour. False: not the rocket launcher (or its lock-on can't be read).
-static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col)
+// (times the crosshair's) and colour. False: not the rocket launcher (or its lock-on can't be read). locking: a lock-on
+// is under way or made (not just the launcher out) - with the crosshair off, the ring shows only then.
+static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col, bool* locking)
 {
     ring = 0.0f; col = 0;
+    if (locking) *locking = false;
     if (!RlIsLauncher(w) || !RlOffsets()) return false;
     const uint8_t* p = (const uint8_t*)w;
     auto flag = [&](int off, uint32_t mask) { return off >= 0 && (*(const uint32_t*)(p + off) & mask) != 0; };
@@ -3923,12 +4299,14 @@ static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col)
     if (second || first) {                                       // locked on: its own size, light red (flashing: twice)
         uint32_t a = second ? (sinf((float)fmod(NowSec(), 1000.0) * 20.0f) >= 0.0f ? 0xFFu : 0x91u) : 0xDCu;
         ring = 1.9f; col = (a << 24) | 0xFF8282u;
+        if (locking) *locking = true;
         return true;
     }
     float t = 0.0f;                                              // locking on: how near (0 - 1)
     if (flag(g_rlo.tgtOff, g_rlo.tgtMask) && g_rlo.elapsedOff >= 0 && g_rlo.timerOff >= 0) {
         float el = *(const float*)(p + g_rlo.elapsedOff), tm = *(const float*)(p + g_rlo.timerOff);
         if (tm > 0.01f && el == el) t = el / tm < 0.0f ? 0.0f : el / tm > 1.0f ? 1.0f : el / tm;
+        if (locking) *locking = t > 0.0f;
     }
     ring = 1.9f * (1.0f + 0.6f * (1.0f - t));                     // (as the helmet's: 2 shrinking to 1.25)
     col = (((baseCol >> 24) / 2) << 24) | (baseCol & 0xFFFFFFu);
@@ -8189,7 +8567,7 @@ static void Scope_Update()
         if (g_scFade < 0.0f) g_scFade = 0.0f; if (g_scFade > 1.0f) g_scFade = 1.0f;
     }
     // converge on what the barrel points at - smoothed, so the edge of a wall doesn't make the view jump
-    float aim = g_aimDist > 40.0f ? g_aimDist : 40.0f;
+    float aimLo = 40.0f * BodyUnits(), aim = g_aimDist > aimLo ? g_aimDist : aimLo;
     if (g_scConv <= 0.0f || !can) g_scConv = aim;
     else {
         float k = 1.0f - expf(-dt / 0.15f);
@@ -8234,8 +8612,9 @@ bool Motion_ScopeCamera(FVector& loc, FRotator& rot, float Fo[3], float Ro[3], f
     V3 E, Ob, X, Y, Z, F, R, U; float km;
     if (!g_haveEye || !ScopeFrameT(E, Ob, X, Y, Z, km) || !GunAxes(F, R, U)) return false;
     V3 Ow = ToWorldPos(Ob), Xw = ToWorldDir(X), Zw = ToWorldDir(Z), Fw = ToWorldDir(F);
-    V3 muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, g_cfg.muzzleForward));
-    V3 p = add(muzzle, mul(Fw, g_scConv > 40.0f ? g_scConv : 2000.0f));
+    V3 muzzle;
+    if (!DrawnMuzzle(1, muzzle)) muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
+    V3 p = add(muzzle, mul(Fw, g_scConv > 1.0f ? g_scConv : 2000.0f));   // (2000: not worked out yet)
     V3 D = norm(sub(p, Ow));
     if (dot(D, Xw) < 0.985f) D = Xw;                           // (way off: straight along the scope)
     V3 Up = norm(sub(Zw, mul(D, dot(Zw, D))));
@@ -8289,7 +8668,7 @@ void Motion_OnObjectsFreed()
         WeaponCfg& w = g_wcfg[i];
         if (!levelGone && !dead(w.sm)) continue;
         w.sm = nullptr; w.verts = nullptr; w.nVerts = 0; w.vStride = 0; w.vertsTried = false; w.bboxTried = false;
-        w.handleTried = false;
+        w.handleTried = false; w.muzzleTried = false;
     }
     bool holsters = levelGone, modules = levelGone, grenades = levelGone;
     for (const HSlot& sl : g_slots) if (dead(sl.weapon) || dead(sl.sm)) holsters = true;      // (def: a class's defaults)
@@ -10544,16 +10923,23 @@ static void Turret_Crosshair(void* pc)
     void* was[2] = { g_hideMat[0], g_hideMat[1] };
     g_hideMat[1] = nullptr;
     void* fp = PawnWeapon();
-    if (g_cfg.crosshair && g_cfg.hideGameCrosshair && fp && g_offReticle >= 0 && !IsBadReadPtr((uint8_t*)fp + g_offReticle, 4)) {
-        static void* fpW = nullptr; static void* fpM = nullptr;
+    static void* fpW = nullptr; static void* fpM = nullptr;    // (the turret gun's own crosshair, taken off it)
+    // the game's own hidden whether or not ours is drawn (Crosshair off: none at all), as on foot
+    if (fp && g_offReticle >= 0 && !IsBadReadPtr((uint8_t*)fp + g_offReticle, 4)) {
         void** slot = (void**)((uint8_t*)fp + g_offReticle);
         if (fpW != fp) { fpW = fp; fpM = nullptr; }
-        if (*slot && UE2_IsLive(*slot)) {
-            fpM = *slot; *slot = nullptr;
-            char cn[64] = ""; UE2_ClassName(fpM, cn, sizeof(cn));
-            Log("Turret: its crosshair (%s) taken out of the middle of your view - yours is where the gun points", cn);
+        if (g_cfg.hideGameCrosshair) {
+            if (*slot && UE2_IsLive(*slot)) {
+                fpM = *slot; *slot = nullptr;
+                char cn[64] = ""; UE2_ClassName(fpM, cn, sizeof(cn));
+                Log("Turret: its crosshair (%s) taken out of the middle of your view - yours is where the gun points", cn);
+            }
+            g_hideMat[0] = fpM;
+        } else {                                                // the game's back: put back on the gun
+            if (!*slot && fpM && UE2_IsLive(fpM)) { *slot = fpM; Log("Turret: its own crosshair put back"); }
+            fpM = nullptr;
+            g_hideMat[0] = nullptr;
         }
-        g_hideMat[0] = fpM;
     } else g_hideMat[0] = nullptr;
     if (was[0] != g_hideMat[0] || was[1] != g_hideMat[1]) ++g_hideGen;
 }
