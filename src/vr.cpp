@@ -173,8 +173,12 @@ static float TargetFov()
 {
     if (g_cfg.forceFov > 1.0f) return g_cfg.forceFov;
     if (g_cfg.forceFov == 0.0f || g_reqT <= 0.0f) return 0.0f;
-    // Cover the headset both horizontally and vertically at the current window aspect.
-    float aspect = (g_texW && g_texH) ? (float)g_texW / (float)g_texH : 4.0f / 3.0f;
+    // Cover the headset both horizontally and vertically at the current window aspect. (Between a device reset and the
+    // eye textures made again there's no size: the last one, not 4:3 - that asked the game for a 134 degree view for a
+    // moment as a new Headset resolution came in.)
+    static float lastAspect = 0.0f;
+    float aspect = (g_texW && g_texH) ? (float)g_texW / (float)g_texH : lastAspect > 0.0f ? lastAspect : 4.0f / 3.0f;
+    if (g_texW && g_texH) lastAspect = aspect;
     float T = fmaxf(g_reqT, g_reqTv * aspect) * 1.02f / Trim();
     float fov = 2.0f * atanf(T) * 180.0f / kPi;
     return fminf(fov, 150.0f);

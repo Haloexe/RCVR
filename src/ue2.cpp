@@ -66,7 +66,7 @@ int  UE2_PropOffsetIn(const char* cls, const char* name);
 int  UE2_PropOffset(const char* name);
 bool Motion_HideOverlayActor(void* actor);
 bool Motion_HideActionArms(void* actor, const char* cls);
-enum FnKind : uint8_t { FN_UNKNOWN = 0, FN_OTHER, FN_CALCVIEW, FN_HUDPRERENDER, FN_DRAWMENU, FN_PLAYERTICK, FN_MELEEHIT, FN_POSTRENDER };
+enum FnKind : uint8_t { FN_UNKNOWN = 0, FN_OTHER, FN_CALCVIEW, FN_HUDPRERENDER, FN_DRAWMENU, FN_PLAYERTICK, FN_MELEEHIT, FN_POSTRENDER, FN_KEYEVENT };
 
 struct FnCacheEntry { UObjectPtr fn; FnKind kind; };
 static FnCacheEntry g_fnCache[4096];
@@ -89,6 +89,7 @@ static FnKind Classify(UObjectPtr fn)
         else if (strcmp(name, "PlayerTick") == 0) k = FN_PLAYERTICK;
         else if (strcmp(name, "DoMeleeAttack") == 0) k = FN_MELEEHIT;
         else if (strcmp(name, "PostRender") == 0) k = FN_POSTRENDER;          // the HUD (not drawn into the scope's view)
+        else if (strcmp(name, "KeyEvent") == 0) k = FN_KEYEVENT;              // a key or click to the console (the menus' mouse)
         else if (strcmp(name, "PreRender") == 0 && pGetFullName) {
             char buf[512] = {};
             const char* full = pGetFullName(fn, nullptr, buf);
@@ -196,6 +197,12 @@ static int ReadPropOffsets(const char* pathA, const char* pathB, int expectedGap
 static void* g_viewPC = nullptr;
 static void* g_focusMenu = nullptr;            // the game's menu that last drew with the focus (DrawMenu) - the laser pointer
 static DWORD g_focusMenuTick = 0;              // when it last drew with the focus
+static float g_lzX = 0.0f, g_lzY = 0.0f;       // the laser's dot on the game's picture (its pixels), while it has the mouse...
+static DWORD g_lzMs = 0;                       // ...and when it was last there
+static float g_cvOrg[2] = { 0.0f, 0.0f };      // the canvas the focused menu last drew on: where it starts on the picture
+static float g_cvClip[2] = { 0.0f, 0.0f };     //   and its size (a menu's MouseX / MouseY count from its start)
+static void MenuMouseBeforeDraw(void* menu, void* parms);   // (below, with the laser's mouse)
+static void MenuMouseBeforeKey(void* parms);
 static void* g_drawViewport = nullptr;         // the viewport the game draws (UGameEngine::Draw)
 static float g_cullFov = 85.0f;                 // the view angle the engine's actor cull checks use (see PatchCullDistance)
 static bool  g_cullPatched = false;
@@ -344,6 +351,8 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
     if (kind == FN_PLAYERTICK && g_cfg.showBody) BodySkin();          // (the body's armour loaded in the game tick, not in its draw)
     if (kind == FN_MELEEHIT && Motion_OnGameMeleeHit(self)) return;   // our physical strike already landed this one
     if (kind == FN_POSTRENDER && VR_ScopePass()) return;              // the scope's view: no HUD in it
+    if (kind == FN_DRAWMENU && parms) MenuMouseBeforeDraw(self, parms);   // (the laser: the menu's arrow under the dot)
+    if (kind == FN_KEYEVENT && parms) MenuMouseBeforeKey(parms);          // (...and a click where the dot is)
     oProcessEvent(self, edx, func, parms, result);
     if (kind == FN_OTHER) return;
 
@@ -3887,6 +3896,7 @@ static int MouseTargets(MouseVar& m, void** out)
 int UE2_SetMenuMouse(float bx, float by, float cx, float cy, unsigned bw, unsigned bh)
 {
     if (g_nmv < 0) FindMouseVars();
+    g_lzX = bx; g_lzY = by; g_lzMs = GetTickCount() | 1;
     int written = 0;
     for (int k = 0; k < g_nmv; ++k) {
         MouseVar& m = g_mv[k];
@@ -3904,6 +3914,11 @@ int UE2_SetMenuMouse(float bx, float by, float cx, float cy, unsigned bw, unsign
             }
             float x = m.windows ? cx : m.norm == 1 ? bx / (float)bw : bx;
             float y = m.windows ? cy : m.norm == 1 ? by / (float)bh : by;
+            if (!m.windows && m.norm != 1 && objs[j] == g_focusMenu) {          // (from its canvas's start, and on it)
+                x -= g_cvOrg[0]; y -= g_cvOrg[1];
+                if (g_cvClip[0] > 1.0f) { if (x < 0.0f) x = 0.0f; if (x > g_cvClip[0] - 1.0f) x = g_cvClip[0] - 1.0f; }
+                if (g_cvClip[1] > 1.0f) { if (y < 0.0f) y = 0.0f; if (y > g_cvClip[1] - 1.0f) y = g_cvClip[1] - 1.0f; }
+            }
             if (m.isInt) { *(int*)(o + m.offX) = (int)(x + 0.5f); *(int*)(o + m.offY) = (int)(y + 0.5f); }
             else { *(float*)(o + m.offX) = x; *(float*)(o + m.offY) = y; }
             ++written;
@@ -4104,6 +4119,68 @@ int UE2_MenuMouseOwn(float x, float y)
         }
     }
     return r;
+}
+
+// Just before the menu with the focus draws (DrawMenu): where its canvas starts on the picture and its size are noted -
+// its MouseX / MouseY count from that start, the laser's dot is on the picture - and while the laser has the game's
+// mouse, its MouseX / MouseY are put under the dot, so its arrow is drawn there and a click lands there. The game moves
+// them too, from the Windows cursor RCVR puts on its window; and RCVR wrote the dot's spot on the picture, not from the
+// canvas's start. Either way the arrow could sit away from the dot: its spot the game had then is logged (a few times).
+static int g_menuMX = -2, g_menuMY = -2;
+static bool MenuMouseOffsets()
+{
+    if (g_menuMX == -2) {
+        g_menuMX = UE2_PropOffsetIn("Menu", "MouseX"); g_menuMY = UE2_PropOffsetIn("Menu", "MouseY");
+        if (g_menuMX < 0x28 || g_menuMX > 0x2000 || g_menuMY != g_menuMX + 4) { g_menuMX = g_menuMY = -1; Log("Menus' mouse: Menu.MouseX / MouseY not found"); }
+    }
+    return g_menuMX > 0;
+}
+static bool MenuMouseLaser(void* menu)     // the laser has the game's mouse, on this menu, just now
+{
+    return g_lzMs && GetTickCount() - g_lzMs < 250 && g_mmState > 0 && menu && menu == g_mmMenu && !MenuGone(menu);
+}
+static void MenuMousePut(void* menu, const char* when)
+{
+    if (!MenuMouseOffsets()) return;
+    float* mx = (float*)((uint8_t*)menu + g_menuMX);
+    float* my = (float*)((uint8_t*)menu + g_menuMY);
+    float x = g_lzX - g_cvOrg[0], y = g_lzY - g_cvOrg[1];
+    if (g_cvClip[0] > 1.0f) { if (x < 0.0f) x = 0.0f; if (x > g_cvClip[0] - 1.0f) x = g_cvClip[0] - 1.0f; }
+    if (g_cvClip[1] > 1.0f) { if (y < 0.0f) y = 0.0f; if (y > g_cvClip[1] - 1.0f) y = g_cvClip[1] - 1.0f; }
+    const float dx = *mx - x, dy = *my - y;
+    if (dx * dx + dy * dy > 16.0f) {
+        static int logs = 0;
+        if (logs < 10) {
+            ++logs;
+            Log("Menus' mouse: %s the game had its arrow at %.0f, %.0f - put under the laser's dot, at %.0f, %.0f (its canvas from "
+                "%.0f, %.0f of the picture, %.0fx%.0f)", when, *mx, *my, x, y, g_cvOrg[0], g_cvOrg[1], g_cvClip[0], g_cvClip[1]);
+        }
+    }
+    *mx = x; *my = y;
+}
+static void MenuMouseBeforeDraw(void* menu, void* parms)
+{
+    if (!(((uint32_t*)parms)[1] & 1)) return;                        // (only the menu with the focus)
+    void* C = ((void**)parms)[0];
+    if (!C || IsBadReadPtr((uint8_t*)C + 52, 16)) return;
+    const float* cv = (const float*)((uint8_t*)C + 52);              // UCanvas: OrgX, OrgY, ClipX, ClipY
+    if (!(fabsf(cv[0]) < 20000.0f && fabsf(cv[1]) < 20000.0f && cv[2] > 1.0f && cv[2] < 20000.0f && cv[3] > 1.0f && cv[3] < 20000.0f)) return;
+    if (cv[0] != g_cvOrg[0] || cv[1] != g_cvOrg[1] || cv[2] != g_cvClip[0] || cv[3] != g_cvClip[1]) {
+        static int logs = 0;
+        if (logs < 6) { ++logs; Log("Menus: drawn on a canvas from %.0f, %.0f of the picture, %.0fx%.0f", cv[0], cv[1], cv[2], cv[3]); }
+        g_cvOrg[0] = cv[0]; g_cvOrg[1] = cv[1]; g_cvClip[0] = cv[2]; g_cvClip[1] = cv[3];
+    }
+    if (MenuMouseLaser(menu)) MenuMousePut(menu, "as it drew,");
+}
+// A key or click on its way to the console (KeyEvent - its Key and Action the first two bytes): a click of the left
+// button while the laser has the game's mouse lands where the dot is.
+static void MenuMouseBeforeKey(void* parms)
+{
+    const uint8_t* p = (const uint8_t*)parms;
+    if (p[0] != 0x01 || (p[1] != 1 && p[1] != 3)) return;            // IK_LeftMouse; IST_Press, IST_Release
+    void* m = g_focusMenu;
+    if (GetTickCount() - g_focusMenuTick > 300 || !MenuMouseLaser(m)) return;
+    MenuMousePut(m, "at a click,");
 }
 
 // Find an export by exact name, falling back to the first export whose name starts with `prefix`

@@ -24,6 +24,7 @@ void  Motion_ResetHeldWeapon();
 void  Motion_ResetModuleSpots();
 void  Motion_SwallowButtons();
 bool  RCVR_RenderSize(float scale, unsigned* w, unsigned* h);   // main.cpp: the game's picture at that Headset resolution
+bool  RCVR_RenderSizeNow(unsigned* w, unsigned* h, int* state); // ...the one drawn now (0 in use, 1 coming, 2 next start)
 
 // ------------------------------------------------------------------ items
 enum ItemType { IT_HEADER, IT_FLOAT, IT_BOOL, IT_CHOICE, IT_ACTION };
@@ -94,7 +95,7 @@ static Item g_items[] = {
     { IT_ACTION, "Restore recommended view settings", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActRecommended,
       "Both eyes, normal view at true-size zoom 1.00, head & hand scale 95, world size 100%, stereo strength 1.00, true-size angles." },
     { IT_FLOAT,  "Headset resolution",     "RenderScale", &g_cfg.renderScale, 0, 0, 0.25f, 1.0f, 3.0f, "%.0f %%", 100, 0, 0, 0, 0,
-      "How big the game draws each eye. 100% = the size of its window (or screen). Higher is sharper and works the graphics card harder. Applies a moment after you stop changing it (the picture blinks once)." },
+      "How big the game draws each eye. 100% = the size of its window (or screen). Higher is sharper and works the graphics card harder. Applies a moment after you stop changing it (the picture blinks once): the size beside it then says 'now'. Past your headset's own resolution (rcvr.log: \"SteamVR's size\") it gets little sharper." },
     { IT_FLOAT,  "World size",             "WorldSize", &g_cfg.worldSize, 0, 0, 2, 50, 200, "%.0f %%", 1, 0, 0, 0, 0,
       "How big the world feels. Above 100% you feel smaller (eyes lower and closer together), below 100% bigger." },
     { IT_FLOAT,  "Head & hand scale",      "WorldScale", &g_cfg.worldScale, 0, 0, 0.5f, 25, 160, "%.1f", 1, 0, 0, 0, 0,
@@ -398,8 +399,13 @@ static void ValueText(const Item& it, char* out, int n)
         float* p = FloatPtr(it, &wn);
         if (!p) { snprintf(out, n, "(no gun)"); break; }
         snprintf(out, n, it.fmt, *p * it.show);
-        unsigned w = 0, h = 0;                                   // (the picture's size it comes to)
-        if (p == &g_cfg.renderScale && RCVR_RenderSize(*p, &w, &h)) { size_t l = strlen(out); snprintf(out + l, n - (int)l, "  (%ux%u)", w, h); }
+        unsigned w = 0, h = 0;                                   // (the picture's size it comes to - and whether it's in use)
+        int st = 0;
+        if (p == &g_cfg.renderScale && RCVR_RenderSizeNow(&w, &h, &st)) {
+            size_t l = strlen(out);
+            if (st == 0) snprintf(out + l, n - (int)l, "  %ux%u now", w, h);
+            else if (RCVR_RenderSize(*p, &w, &h)) snprintf(out + l, n - (int)l, st == 1 ? "  %ux%u soon" : "  %ux%u next start", w, h);
+        } else if (p == &g_cfg.renderScale && RCVR_RenderSize(*p, &w, &h)) { size_t l = strlen(out); snprintf(out + l, n - (int)l, "  (%ux%u)", w, h); }
         break;
     }
     case IT_BOOL:   snprintf(out, n, "%s", *it.b ? "ON" : "OFF"); break;

@@ -190,8 +190,10 @@ the build. Please include that file with any report.
 - The game stays on a flat screen floating in VR, or there's no VR at all:
   RCVR didn't start VR. Start SteamVR first, then the game. The log says
   "VR_Init failed" when RCVR couldn't find SteamVR.
-- It's blurry: raise "Headset resolution" in the RCVR menu (VIEW). The log's
-  "Each eye sees about" line says how many pixels each eye gets.
+- It's blurry: raise "Headset resolution" in the RCVR menu (VIEW). The size
+  beside it says "now" once it's in use. The log's "Each eye sees about" line
+  says how many pixels each eye gets, against SteamVR's size for your
+  headset; going past that makes little difference.
 - It stutters: raise the headset's refresh rate (FIRST TIME IN). The log's
   "Perf:" lines every 5 seconds show the frame rate and what took the time.
 - The world feels too big or too small: RCVR menu > VIEW > "Restore

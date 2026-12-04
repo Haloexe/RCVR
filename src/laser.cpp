@@ -347,6 +347,27 @@ static bool ClientPoint(float bx, float by, unsigned bw, unsigned bh, POINT& scr
     scr.x = x; scr.y = y;
     return ClientToScreen(w, &scr) != 0;
 }
+// Once, the first time the laser takes the game's mouse: the game's window against its picture and the screen. The
+// game moves its menus' arrow with the Windows cursor RCVR puts on that window - where the window isn't the size of the
+// picture, or part of it is off the screen (the cursor can't go there), the two disagree.
+static void LogGameWindow(unsigned bw, unsigned bh)
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    HWND w = RCVR_GameWindow();
+    RECT rc;
+    if (!w || !GetClientRect(w, &rc)) { Log("Laser: the game's window not found"); return; }
+    POINT tl = { 0, 0 };
+    ClientToScreen(w, &tl);
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    const bool inside = tl.x >= vx && tl.y >= vy && tl.x + rc.right <= vx + vw && tl.y + rc.bottom <= vy + vh;
+    Log("Laser: the game's window is %ldx%ld at %ld, %ld (its picture %ux%u; the screen%s %dx%d at %d, %d)%s%s", rc.right, rc.bottom,
+        tl.x, tl.y, bw, bh, GetSystemMetrics(SM_CMONITORS) > 1 ? "s" : "", vw, vh, vx, vy,
+        ((unsigned)rc.right != bw || (unsigned)rc.bottom != bh) ? " - not the picture's size" : "",
+        inside ? "" : " - part of it off the screen, where the Windows cursor can't go");
+}
 static bool   g_btnDown = false;           // the game's left button, held for the laser's trigger
 static double g_screenSince = -1.0;        // when the laser came onto the game's menu (the diagnostics' clock)
 static int    g_diag = 0;
@@ -414,6 +435,7 @@ static void ScreenLaser(bool on, const Hit& hit, const Panel& p, const LaserHand
         if (why) {
             g_owns = true;
             if (g_ownLogs < 16) { ++g_ownLogs; Log("Laser: the game's mouse follows the laser (%s)", why); }
+            LogGameWindow((unsigned)p.texW, (unsigned)p.texH);
         }
     }
     POINT scr; float cx = 0, cy = 0;

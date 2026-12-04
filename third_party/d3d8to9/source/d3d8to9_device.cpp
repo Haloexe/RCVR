@@ -122,7 +122,9 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::TestCooperativeLevel()
 		const DWORD Now = GetTickCount();
 		if (g_rcvrVbb.wantResetAt == 0)
 			g_rcvrVbb.wantResetAt = Now | 1;
-		if (Now - g_rcvrVbb.wantResetAt < 2000)
+		// (signed: Now | 1 is a tick ahead of Now when Now is even - unsigned, Now - (Now + 1) came out as 4 billion and
+		//  the request was dropped at once: a new Headset resolution applied only every other time)
+		if ((LONG)(Now - g_rcvrVbb.wantResetAt) < 2000)
 			return D3DERR_DEVICENOTRESET;
 		g_rcvrVbb.wantReset = 0;
 		g_rcvrVbb.wantResetAt = 0;

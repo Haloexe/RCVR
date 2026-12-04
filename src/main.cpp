@@ -1377,6 +1377,8 @@ static float  g_vbbSeen = 1.0f;                         // the setting as last s
 static double g_vbbSeenMs = 0.0;
 static bool   g_vbbLinear = true;                       // filtered copies (off if the card refuses them)
 static bool   g_vbbAwaiting = false;                    // a reset asked for, not come yet
+static float  g_vbbApplied = -1.0f;                     // the setting the game's device was last made / reset at
+static bool   g_vbbMissed = false;                      // the game didn't reset for the setting asked last (next start)
 template <class T> static void VbbRel(T*& p) { if (p) { p->Release(); p = nullptr; } }
 static IDirect3DSurface9* RealBackBuffer(IDirect3DDevice9* dev)
 {
@@ -1406,6 +1408,17 @@ bool RCVR_RenderSize(float s, unsigned* w, unsigned* h)
     *w = a; *h = b;
     return true;
 }
+// (menu.cpp) The size each eye is drawn at now, and how the setting stands: 0 in use, 1 about to be (the game's device
+// is being reset for it), 2 at the next start (the game didn't reset). False: the game hasn't made its device yet.
+bool RCVR_RenderSizeNow(unsigned* w, unsigned* h, int* state)
+{
+    if (!g_rcvrVbb.gw || !g_rcvrVbb.gh || !w || !h || !state) return false;
+    *w = g_rcvrVbb.bb ? g_rcvrVbb.w : g_rcvrVbb.gw;
+    *h = g_rcvrVbb.bb ? g_rcvrVbb.h : g_rcvrVbb.gh;
+    const float s = g_cfg.renderScale;
+    *state = fabsf(s - g_vbbApplied) < 0.001f ? 0 : (g_vbbMissed && fabsf(s - g_vbbMade) < 0.001f) ? 2 : 1;
+    return true;
+}
 static void VbbRelease(IDirect3DDevice9* dev)          // dev: its own back buffer and depth buffer put back on it first
 {
     if (dev && dev == g_vbbDev && g_rcvrVbb.bb) {
@@ -1430,6 +1443,7 @@ static void VbbCreate(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp)
     g_rcvrVbb.gw = d.Width; g_rcvrVbb.gh = d.Height;
     const float s = g_cfg.renderScale;
     g_vbbMade = g_vbbSeen = s;
+    g_vbbApplied = s; g_vbbMissed = false;                   // (the menu: this setting is the one in use)
     if (s < 1.01f) return;                                   // 100%: the game draws into its own back buffer, as it always has
     if (!VR_Ready()) { Log("Headset resolution %.0f%%: not used - VR isn't running", s * 100.0f); return; }
     D3DCAPS9 caps = {};
@@ -1503,6 +1517,7 @@ static void VbbWatch()
     }
     if (g_vbbAwaiting && !g_rcvrVbb.wantReset) {             // (d3d8to9 stopped asking after 2 s: the game didn't reset)
         g_vbbAwaiting = false;
+        g_vbbMissed = true;
         Log("Headset resolution: the game didn't reset its graphics device - the new size applies when the game next starts, "
             "or when its resolution changes");
     }
@@ -1511,6 +1526,7 @@ static void VbbWatch()
     if (s != g_vbbSeen) { g_vbbSeen = s; g_vbbSeenMs = now; return; }
     if (s == g_vbbMade || now - g_vbbSeenMs < 700.0 || !g_vbbDev || !VR_Ready()) return;
     g_vbbMade = s;
+    g_vbbMissed = false;
     if (g_rcvrVbb.wantReset) return;
     g_rcvrVbb.wantResetAt = 0;
     g_vbbAwaiting = true;

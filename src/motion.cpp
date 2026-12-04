@@ -518,7 +518,8 @@ static void BBoxAxes(void* tp, WeaponCfg* w);
 struct WeaponCfg { char name[64]; float gx, gy, gz, pitch, yaw, roll, scale; int mf, mu; bool autoAxes; bool bboxTried; bool haveBox, userSized, sizeLogged; float bmin[3], bmax[3]; void* sm; const uint8_t* verts; int nVerts, vStride; bool vertsTried; bool handleTried, haveHandle; float handleA, handleU, handleLo;
                   bool socket; float sockS, sockT[3], rawMin[3], rawMax[3]; float* sockVerts; int sockGrip;
                   int sockLGrip; float sockL[3];
-                  void* underSm; int underIdx; };   // (its underside from the game's model: g_art.under[underIdx], for that mesh)
+                  void* underSm; int underIdx;      // (its underside from the game's model: g_art.under[underIdx], for that mesh)
+                  bool muzzleTried, haveMuzzle; float muzF, muzR, muzU; };   // (its muzzle, from its vertices: GunMuzzle)
 static WeaponCfg g_wcfg[48];
 static int       g_numWcfg = 0;
 
@@ -543,6 +544,7 @@ static WeaponCfg* GetWeaponCfg(const char* name)
     w->mf = (int)rd("MeshForward", -1); w->mu = (int)rd("MeshUp", -1);
     w->autoAxes = tp && (w->mf < 0 || w->mu < 0);
     w->bboxTried = false; w->haveBox = false; w->sizeLogged = false; w->sm = nullptr; w->verts = nullptr; w->nVerts = 0; w->vStride = 0; w->vertsTried = false; w->handleTried = false; w->haveHandle = false;
+    w->muzzleTried = false; w->haveMuzzle = false;
     w->userSized = rd("UserSize", 0) > 0.5f;
     Log("Weapon '%s': grip offset fwd %.1f right %.1f up %.1f, trim pitch %.1f yaw %.1f roll %.1f, scale %.2f%s",
         name, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll, w->scale, w->autoAxes ? ", orientation: automatic" : "");
@@ -1840,11 +1842,12 @@ void Motion_PumpInput(void* engine, void* viewport)
 // and hands are drawn at that scale, so a distance in front of them (how near the crosshair comes) goes with it.
 static float BodyUnits() { return g_cfg.worldScale > 1.0f ? g_cfg.worldScale / 95.0f : 1.0f; }
 static float ExactGunK();
-// How far in front of your hand the shots leave, along the barrel. MuzzleForward is for the gun as it's drawn at 95 in
-// your own hand's size, its muzzle about that far in front of the hand; the gun is drawn bigger or smaller with your
-// Head & hand scale, your glove size and the full body's own hands, and so is this - with the muzzle you see. It used
-// to stay 30 units whatever the scale: at 25 the shots left from a point in the air some 80 cm past the muzzle you
-// see, and the crosshair sat well behind what you aimed at - your aim no longer lined up with the gun.
+static bool DrawnMuzzle(int hand, V3& out);
+// Where the shots leave the gun: the muzzle of the model in your hand, as it's drawn (DrawnMuzzle, below with the
+// guns' models). Without one to measure (the first-person gun), this far in front of your hand along the barrel:
+// MuzzleForward is for the gun as it's drawn at 95 in your own hand's size; the gun is drawn bigger or smaller with
+// your Head & hand scale, your glove size and the full body's own hands, and so is this. (v143: the shots left from
+// this line through your palm - below the barrel, and short of its end with the full body's bigger guns.)
 static float MuzzleFwd()
 {
     float ref = 95.0f * Hands_UnitMetres(), k = ExactGunK();     // world units per model unit: as drawn, and at 95
@@ -1888,7 +1891,8 @@ static bool AimRotation(FRotator& out)
         V3 X = v3(cosf(pitch) * cosf(yaw), cosf(pitch) * sinf(yaw), sinf(pitch));
         V3 Y = v3(-sinf(yaw), cosf(yaw), 0);
         V3 Z = v3(-sinf(pitch) * cosf(yaw), -sinf(pitch) * sinf(yaw), cosf(pitch));
-        V3 muzzle = add(hand, mul(Fw, MuzzleFwd()));
+        V3 muzzle;
+        if (!DrawnMuzzle(1, muzzle)) muzzle = add(hand, mul(Fw, MuzzleFwd()));
         V3 d = sub(muzzle, eye);
         FVector* fo = (FVector*)((uint8_t*)g_weaponActor + g_offFireOffset);
         fo->X = dot(d, X); fo->Y = dot(d, Y); fo->Z = dot(d, Z);
@@ -2109,7 +2113,7 @@ void Motion_PlayerTickPre(void* pc, float dt)
         for (int i = 0; i < g_numWcfg; ++i) {
             WeaponCfg& w = g_wcfg[i];
             w.sm = nullptr; w.verts = nullptr; w.nVerts = 0; w.vStride = 0; w.vertsTried = false; w.bboxTried = false;
-            w.handleTried = false;
+            w.handleTried = false; w.muzzleTried = false;
         }
     }
     if (!g_axesTried && !VR_InScreenMode()) {          // (in a level, not the menu's: as when the HUD was what started it)
@@ -2180,7 +2184,8 @@ static void UpdateCrosshair(void* pc)
                                                           // or the game is scripting you - a cutscene, a briefing: no crosshair
     else {
     V3 Fw = ToWorldDir(F);
-    V3 muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
+    V3 muzzle;
+    if (!DrawnMuzzle(1, muzzle)) muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
     float t = AimDepth(pc, muzzle, Fw);
     g_aimDist = t;                                       // (the sniper scope converges on it)
     V3 p = add(muzzle, mul(Fw, t));
@@ -2388,7 +2393,8 @@ static void UpdateLeftCrosshair(void* pc, int offRot)
     FVector none = { 0, 0, 0 };
     if (!g_cfg.crosshair || !g_haveEye || !DualActive() || g_scriptedNow) { VR_SetReticle2(false, none, 0); return; }
     V3 Fw = ToWorldDir(g_hand[0].aim.F);
-    V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
+    V3 muzzle;
+    if (!DrawnMuzzle(0, muzzle)) muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
     FRotator* r = (FRotator*)((uint8_t*)pc + offRot);
     FRotator save = *r;
     r->Yaw = Norm16(ToRot(atan2f(Fw.y, Fw.x)));
@@ -2914,6 +2920,75 @@ static int ExactGrip(const WeaponCfg* w)
 }
 
 static WeaponCfg* HeldCfg() { return (g_weaponName[0] && strncmp(g_weaponName, "3P.", 3) == 0) ? GetWeaponCfg(g_weaponName) : nullptr; }
+
+// The middle of a gun's muzzle, from its model: its front - the furthest point along the barrel with a few vertices
+// within a couple of units behind it (the heavy repeater has a lone spike 38 units past its barrel) - and the middle of
+// those vertices across and up (their medians: a part beside the barrel's end doesn't pull it sideways). Mesh units in
+// the frame its vertices are in: forward along the barrel, right, up. Measured once per model. The shots used to leave
+// from a line through your palm (MuzzleFwd): on the DC-17m 14 units under its barrel, and short of its end.
+static int CmpF(const void* a, const void* b) { float x = *(const float*)a, y = *(const float*)b; return x < y ? -1 : x > y ? 1 : 0; }
+static bool GunMuzzle(WeaponCfg* w, float& fwd, float& right, float& up)
+{
+    if (w->muzzleTried) { fwd = w->muzF; right = w->muzR; up = w->muzU; return w->haveMuzzle; }
+    if (strncmp(w->name, "3P.", 3) != 0 || !w->haveBox || w->mf < 0 || w->mu < 0) return false;
+    if (!FindVerts(w)) return false;                       // (not read yet in this level: again later)
+    w->muzzleTried = true; w->haveMuzzle = false;
+    const int a = w->mf / 2, u = w->mu / 2, c = 3 - a - u;
+    const float sa = (w->mf & 1) ? -1.0f : 1.0f, su = (w->mu & 1) ? -1.0f : 1.0f;
+    const int cw = (a + 1) % 3 == u ? 1 : -1;              // (the third mesh axis into the gun's right, as GunUnderside)
+    const float sc = -(float)cw * sa * su;
+    const float L = w->bmax[a] - w->bmin[a];
+    const float win = fmaxf(1.0f, 0.03f * L);
+    auto at = [&](int i) { return (const float*)(w->verts + (size_t)i * w->vStride); };
+    float front = 1e30f;                                   // (below this: the next one down)
+    bool found = false;
+    for (int tries = 0; tries < 64 && !found; ++tries) {
+        float f = -1e30f;
+        for (int i = 0; i < w->nVerts; ++i) { const float al = at(i)[a] * sa; if (al < front && al > f) f = al; }
+        if (!(f > -1e29f)) break;
+        int n = 0;
+        for (int i = 0; i < w->nVerts && n < 3; ++i) { const float al = at(i)[a] * sa; if (al <= f && al >= f - win) ++n; }
+        front = f;
+        found = n >= 3;
+    }
+    static float hs[512], rs[512];
+    int n = 0;
+    if (found)
+        for (int i = 0; i < w->nVerts && n < 512; ++i) {
+            const float* v = at(i);
+            const float al = v[a] * sa;
+            if (al > front || al < front - win) continue;
+            hs[n] = v[u] * su; rs[n] = v[c] * sc; ++n;
+        }
+    if (n < 3) { Log("3P weapon '%s': its muzzle couldn't be found on its model - the shots leave %.0f units in front of your hand",
+                     w->name, MuzzleFwd()); return false; }
+    qsort(hs, (size_t)n, sizeof(float), CmpF); qsort(rs, (size_t)n, sizeof(float), CmpF);
+    w->muzF = front; w->muzR = rs[n / 2]; w->muzU = hs[n / 2];
+    w->haveMuzzle = true;
+    float hA = 0.0f, hU = 0.0f;
+    const bool hd = GunHandle(w, hA, hU);
+    Log("3P weapon '%s': muzzle %.1f units in front of %s and %.1f %s it, %.1f to the side (%d vertices at its front) - "
+        "the shots leave from there", w->name, w->muzF - (hd ? hA : 0.0f), hd ? "its handle" : "the model's origin",
+        fabsf(w->muzU - (hd ? hU : 0.0f)), w->muzU >= (hd ? hU : 0.0f) ? "above" : "below", w->muzR, n);
+    fwd = w->muzF; right = w->muzR; up = w->muzU;
+    return true;
+}
+// The muzzle of the gun in a hand as it's drawn (world: 1 the gun hand, 0 the second pistol), a unit in front of it -
+// where its shots leave, and the line the crosshair and the scope go by. False: no model to find it on (the
+// first-person gun, a model not read yet) - then MuzzleFwd() in front of the hand.
+static bool DrawnMuzzle(int hand, V3& out)
+{
+    WeaponCfg* w = HeldCfg();
+    if (!w || !g_cfg.thirdPersonWeapon) return false;
+    float f, r, u;
+    if (!GunMuzzle(w, f, r, u)) return false;
+    V3 gF, gR, gU, gO;
+    if (!GunWorldHand(w, hand, gF, gR, gU, gO)) return false;
+    const float k = w->scale * g_gameDS;                   // world units per mesh unit, as it's drawn
+    if (!(k > 0.0f) || k > 50.0f) return false;
+    out = add(gO, add(add(mul(gF, (f + 1.0f) * k), mul(gR, r * k)), mul(gU, u * k)));
+    return true;
+}
 static bool LeftHandleVec(WeaponCfg* w, V3& hv)
 {
     if (!w || !w->socket || w->sockLGrip <= 0 || g_cfg.leftHanded || !w->haveBox || ExactGrip(w) < 0) return false;
@@ -3582,7 +3657,7 @@ static void DualUpdate(float dt)
 
     V3 Fw = ToWorldDir(g_hand[0].aim.F);
     V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
-    {   // from the end of the barrel you see
+    if (!DrawnMuzzle(0, muzzle)) {   // from the end of the barrel you see (its middle; else the model's box)
         WeaponCfg* w = GetWeaponCfg(g_weaponName);
         V3 gF, gR, gU, gO;
         if (w->haveBox && w->mf >= 0 && w->mu >= 0 && GunWorldHand(w, 0, gF, gR, gU, gO)) {
@@ -8476,7 +8551,8 @@ bool Motion_ScopeCamera(FVector& loc, FRotator& rot, float Fo[3], float Ro[3], f
     V3 E, Ob, X, Y, Z, F, R, U; float km;
     if (!g_haveEye || !ScopeFrameT(E, Ob, X, Y, Z, km) || !GunAxes(F, R, U)) return false;
     V3 Ow = ToWorldPos(Ob), Xw = ToWorldDir(X), Zw = ToWorldDir(Z), Fw = ToWorldDir(F);
-    V3 muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
+    V3 muzzle;
+    if (!DrawnMuzzle(1, muzzle)) muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
     V3 p = add(muzzle, mul(Fw, g_scConv > 1.0f ? g_scConv : 2000.0f));   // (2000: not worked out yet)
     V3 D = norm(sub(p, Ow));
     if (dot(D, Xw) < 0.985f) D = Xw;                           // (way off: straight along the scope)
@@ -8531,7 +8607,7 @@ void Motion_OnObjectsFreed()
         WeaponCfg& w = g_wcfg[i];
         if (!levelGone && !dead(w.sm)) continue;
         w.sm = nullptr; w.verts = nullptr; w.nVerts = 0; w.vStride = 0; w.vertsTried = false; w.bboxTried = false;
-        w.handleTried = false;
+        w.handleTried = false; w.muzzleTried = false;
     }
     bool holsters = levelGone, modules = levelGone, grenades = levelGone;
     for (const HSlot& sl : g_slots) if (dead(sl.weapon) || dead(sl.sm)) holsters = true;      // (def: a class's defaults)
