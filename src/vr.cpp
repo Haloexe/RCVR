@@ -1156,7 +1156,13 @@ bool VR_EyeCamera(int eye, float C[3], float F[3], float R[3], float U[3])
     return true;
 }
 
-void VR_SetReticle(bool show, const FVector& pos, uint32_t argb) { g_retShow = show; g_retPos = pos; g_retColor = argb; }
+// ringOnly: the crosshair itself is off (Crosshair=0) - only the rocket launcher's lock-on ring is drawn, round where the
+// gun points.
+static bool g_retRingOnly = false;
+void VR_SetReticle(bool show, const FVector& pos, uint32_t argb, bool ringOnly)
+{
+    g_retShow = show; g_retPos = pos; g_retColor = argb; g_retRingOnly = ringOnly;
+}
 void VR_SetReticle2(bool show, const FVector& pos, uint32_t argb) { g_ret2Show = show; g_ret2Pos = pos; g_ret2Color = argb; }
 void VR_SetReticleLock(float ring, uint32_t argb) { g_retRing = ring > 0.0f && ring < 10.0f ? ring : 0.0f; g_retRingColor = argb; }
 
@@ -1264,6 +1270,7 @@ static void DrawReticle(IDirect3DDevice9* dev, int eye)
                 dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, nl - 2, slring, sizeof(RetVtx));
                 dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, nl - 2, lring, sizeof(RetVtx));
             }
+            if (k == 0 && g_retRingOnly) continue;               // (the crosshair off: its lock-on ring alone)
             dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, n[k] - 2, sring[k], sizeof(RetVtx));
             dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, n[k] - 2, ring[k], sizeof(RetVtx));
             dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, dot[k], sizeof(RetVtx));

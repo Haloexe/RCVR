@@ -128,6 +128,11 @@ the button under it lights up.
 In the RCVR menu, point at a setting to see what it does, and click its < or >
 to change it (hold the trigger to keep going).
 
+CROSSHAIR is at the top of the RCVR menu: turn the crosshair on or off and
+change its size. With it off there's no crosshair at all. "Hide the game's
+crosshair" keeps the game's own (in the middle of your view, where your head
+points) away either way.
+
 The sticks still move through menus, A selects and B goes back. After the
 stick has moved through a menu, move the dot again to bring the arrow back. To
 turn the laser off, use "Laser pointer in menus" in the RCVR menu.
@@ -191,10 +196,11 @@ the build. Please include that file with any report.
   "Perf:" lines every 5 seconds show the frame rate and what took the time.
 - The world feels too big or too small: RCVR menu > VIEW > "Restore
   recommended view settings".
-- Your aim or hands don't line up with the guns: keep "Head & hand scale"
-  (VIEW; "Eye alignment" before v142) at 95. "Restore recommended view
-  settings" puts it back. Lowering it doesn't fix a doubled HUD: v140 and
-  later draw the HUD flat in VR even with the game's Helmet option on.
+- Your hands don't line up with the guns: keep "Head & hand scale" (VIEW;
+  "Eye alignment" before v142) at 95. "Restore recommended view settings"
+  puts it back. Lowering it doesn't fix a doubled HUD: v140 and later draw
+  the HUD flat in VR even with the game's Helmet option on. Since v143 your
+  shots and crosshair stay on the gun's barrel at any setting.
 - A gun sits wrong in your hand: press F12, move it with the sticks, and
   press F12 again to save it for that gun.
 - The game's arrow doesn't follow the laser: move the dot a little (after

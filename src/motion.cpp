@@ -35,7 +35,7 @@ bool  UE2_TargetLocation(void* pc, FVector& out);
 int   UE2_PropOffsetIn(const char* cls, const char* name);
 int   UE2_PropOffset(const char* name);
 const char* UE2_StateName(void* obj);
-void  VR_SetReticle(bool show, const FVector& pos, uint32_t argb);
+void  VR_SetReticle(bool show, const FVector& pos, uint32_t argb, bool ringOnly = false);
 void  VR_SetReticle2(bool show, const FVector& pos, uint32_t argb);
 void  VR_SetReticleLock(float ring, uint32_t argb);       // the rocket launcher's lock-on ring round the gun's crosshair
 
@@ -209,7 +209,7 @@ static bool KeptInHand();                           // the DC-17m you have out i
 // the Wookiee rocket launcher (with the physical reload, further down)
 static bool RlIsLauncher(void* w);                  // the rocket launcher itself
 static int  RlLockReticleOff();                     // its LockReticle (the helmet's lock-on ring round the middle of your view)
-static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col);   // its lock-on, round the gun's crosshair
+static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col, bool* locking = nullptr);   // its lock-on, round the gun's crosshair
 // physical grenades (at the end of this file)
 static void Grenade_Input(float dt);                // take / arm / throw - once per frame, before everything that uses a grip
 static void Grenade_GameTick();                     // the grenades you carry (inventory) - every game tick
@@ -1836,6 +1836,39 @@ void Motion_PumpInput(void* engine, void* viewport)
     }
 }
 
+// The game's units for a body-sized distance at your Head & hand scale (WorldScale): 1 at 95, the game's own. Your head
+// and hands are drawn at that scale, so a distance in front of them (how near the crosshair comes) goes with it.
+static float BodyUnits() { return g_cfg.worldScale > 1.0f ? g_cfg.worldScale / 95.0f : 1.0f; }
+static float ExactGunK();
+// How far in front of your hand the shots leave, along the barrel. MuzzleForward is for the gun as it's drawn at 95 in
+// your own hand's size, its muzzle about that far in front of the hand; the gun is drawn bigger or smaller with your
+// Head & hand scale, your glove size and the full body's own hands, and so is this - with the muzzle you see. It used
+// to stay 30 units whatever the scale: at 25 the shots left from a point in the air some 80 cm past the muzzle you
+// see, and the crosshair sat well behind what you aimed at - your aim no longer lined up with the gun.
+static float MuzzleFwd()
+{
+    float ref = 95.0f * Hands_UnitMetres(), k = ExactGunK();     // world units per model unit: as drawn, and at 95
+    float r = (ref > 0.0f && k > 0.0f) ? k / ref : BodyUnits();
+    if (!(r > 0.1f)) r = 0.1f;
+    if (r > 4.0f) r = 4.0f;
+    return g_cfg.muzzleForward * r;
+}
+// What the gun points at, as far down the barrel line as the game's trace (from your eye, along the aim) found it:
+// its depth past the muzzle. The crosshair is drawn there, so both eyes see it on what you aim at, and the sniper scope
+// converges there. It used to go that far past the muzzle - as far behind the target as your hand and barrel are in
+// front of your eyes (some 60 cm at 95, more at a smaller Head & hand scale): two crosshairs on a near enemy.
+// Never nearer than 40 units (at 95) in front of the muzzle, nor past 10000.
+static float AimDepth(void* pc, V3 muzzle, V3 Fw)
+{
+    float t = 2000.0f;
+    FVector hit;
+    if (UE2_TargetLocation(pc, hit)) t = dot(sub(v3(hit.X, hit.Y, hit.Z), muzzle), Fw);
+    float lo = 40.0f * BodyUnits();
+    if (!(t > lo)) t = lo;                                   // (also a NaN)
+    if (t > 10000.0f) t = 10000.0f;
+    return t;
+}
+
 // The aim for this tick. Preferred: shots start at the gun muzzle (we rewrite the weapon's
 // FPFireOffset, which the game adds to the eye position) and fly straight down the barrel.
 // Fallback: shots from the eye, aimed to cross the barrel line AimConvergence units away.
@@ -1855,7 +1888,7 @@ static bool AimRotation(FRotator& out)
         V3 X = v3(cosf(pitch) * cosf(yaw), cosf(pitch) * sinf(yaw), sinf(pitch));
         V3 Y = v3(-sinf(yaw), cosf(yaw), 0);
         V3 Z = v3(-sinf(pitch) * cosf(yaw), -sinf(pitch) * sinf(yaw), cosf(pitch));
-        V3 muzzle = add(hand, mul(Fw, g_cfg.muzzleForward));
+        V3 muzzle = add(hand, mul(Fw, MuzzleFwd()));
         V3 d = sub(muzzle, eye);
         FVector* fo = (FVector*)((uint8_t*)g_weaponActor + g_offFireOffset);
         fo->X = dot(d, X); fo->Y = dot(d, Y); fo->Z = dot(d, Z);
@@ -2135,8 +2168,9 @@ static uint32_t TargetColor(uint8_t t)
     }
 }
 
-// Crosshair on the gun: the game traces from the eye along the barrel direction; the shot
-// leaves the muzzle along that same direction, so it lands that far down the barrel line.
+// Crosshair on the gun: the game traces from the eye along the barrel direction; the shot leaves the muzzle along that
+// same direction, so it lands on the barrel line, as deep as what the trace found (AimDepth).
+// Crosshair off: none at all - the game's own (in the middle of your view) stays hidden while HideGameCrosshair is on.
 static void UpdateCrosshair(void* pc)
 {
     FVector none = { 0, 0, 0 };
@@ -2146,43 +2180,50 @@ static void UpdateCrosshair(void* pc)
                                                           // or the game is scripting you - a cutscene, a briefing: no crosshair
     else {
     V3 Fw = ToWorldDir(F);
-    V3 muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, g_cfg.muzzleForward));
-    V3 eye = v3(g_bodyEye.X, g_bodyEye.Y, g_bodyEye.Z);
-    float t = 2000.0f;
-    FVector hit;
-    if (UE2_TargetLocation(pc, hit)) t = dot(sub(v3(hit.X, hit.Y, hit.Z), eye), Fw);
-    if (t < 40.0f) t = 40.0f;
-    if (t > 10000.0f) t = 10000.0f;
+    V3 muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
+    float t = AimDepth(pc, muzzle, Fw);
     g_aimDist = t;                                       // (the sniper scope converges on it)
     V3 p = add(muzzle, mul(Fw, t));
     FVector pos = { p.x, p.y, p.z };
 
     uint32_t col = g_offTargetType >= 0 ? TargetColor(*((uint8_t*)pc + g_offTargetType)) : TargetColor(0);
-    VR_SetReticle(g_cfg.crosshair && !(Scope_Engaged() && Scope_HaveImage()), pos, col);   // through the scope: its reticle instead
     // the rocket launcher's lock-on: the ring the game draws round the middle of your view, round this crosshair instead
-    float ring = 0.0f; uint32_t ringCol = 0;
-    if (g_weaponActor && GetTickCount() - g_weaponSeenMs < 300 && RlLockRing(g_weaponActor, col, ring, ringCol)) VR_SetReticleLock(ring, ringCol);
+    // (with the crosshair off, the ring alone - round where the gun points)
+    float ring = 0.0f; uint32_t ringCol = 0; bool locking = false;
+    if (g_weaponActor && GetTickCount() - g_weaponSeenMs < 300 && RlLockRing(g_weaponActor, col, ring, ringCol, &locking)) VR_SetReticleLock(ring, ringCol);
     else VR_SetReticleLock(0.0f, 0);
+    bool lockRing = ring > 0.0f && locking && g_cfg.hideGameCrosshair;
+    VR_SetReticle((g_cfg.crosshair || lockRing) && !(Scope_Engaged() && Scope_HaveImage()), pos, col,   // through the scope:
+                  !g_cfg.crosshair);                                                                       //  its reticle instead
     }
-    if (!g_cfg.crosshair) return;                       // (without ours, the game's own crosshair stays)
-
+    // The game's own crosshair - in the middle of your view, where your head points, not the gun - is hidden whether or
+    // not ours is drawn (HideGameCrosshair): Crosshair off is then no crosshair at all. (It used to come back with ours
+    // off.) HideGameCrosshair off puts the weapon's own back at once.
     // Remember the weapon's crosshair textures so the HUD draw hook can skip them.
     bool weaponFresh = g_weaponActor && GetTickCount() - g_weaponSeenMs < 300;
     void* was[2] = { g_hideMat[0], g_hideMat[1] };
     struct GenBump { void** w; ~GenBump() { if (w[0] != g_hideMat[0] || w[1] != g_hideMat[1]) ++g_hideGen; } } bump = { was };
     g_hideMat[0] = g_hideMat[1] = nullptr;
-    if (g_cfg.hideGameCrosshair && weaponFresh) {
+    if (weaponFresh) {
         int offs[2] = { g_offReticle, -1 };              // (the rocket launcher's lock-on ring: below)
+        static void* origW[8]; static void* origM[8][2]; static int nOrig = 0; static unsigned gen = 0;
+        if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); nOrig = 0; }
+        int k = 0;
+        for (; k < nOrig; ++k) if (origW[k] == g_weaponActor) break;
+        if (k == nOrig && g_cfg.hideGameCrosshair && nOrig < 8) { origW[nOrig] = g_weaponActor; origM[nOrig][0] = origM[nOrig][1] = nullptr; ++nOrig; }
         for (int i = 0; i < 2; ++i) {
             if (offs[i] < 0) continue;
             void** slot = (void**)((uint8_t*)g_weaponActor + offs[i]);
             void* m = *slot;
+            if (!g_cfg.hideGameCrosshair) {              // the game's back: the reticle the weapon had, put back on it
+                if (!m && k < nOrig && origM[k][i] && UE2_IsLive(origM[k][i])) {
+                    *slot = origM[k][i];
+                    Log("Weapon %s put back - the game's own crosshair shows again", i ? "lock-on ring" : "reticle");
+                }
+                if (k < nOrig) origM[k][i] = nullptr;
+                continue;
+            }
             // Remember the texture, then clear the weapon's reticle so the game has no crosshair to draw.
-            static void* origW[8]; static void* origM[8][2]; static int nOrig = 0; static unsigned gen = 0;
-            if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); nOrig = 0; }
-            int k = 0;
-            for (; k < nOrig; ++k) if (origW[k] == g_weaponActor) break;
-            if (k == nOrig && nOrig < 8) { origW[nOrig] = g_weaponActor; origM[nOrig][0] = origM[nOrig][1] = nullptr; ++nOrig; }
             if (m && !IsBadReadPtr(m, 0x30)) {
                 char cls[64] = "";
                 if (!UE2_ClassName(m, cls, sizeof(cls))) continue;
@@ -2347,20 +2388,15 @@ static void UpdateLeftCrosshair(void* pc, int offRot)
     FVector none = { 0, 0, 0 };
     if (!g_cfg.crosshair || !g_haveEye || !DualActive() || g_scriptedNow) { VR_SetReticle2(false, none, 0); return; }
     V3 Fw = ToWorldDir(g_hand[0].aim.F);
-    V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, g_cfg.muzzleForward));
-    V3 eye = v3(g_bodyEye.X, g_bodyEye.Y, g_bodyEye.Z);
+    V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
     FRotator* r = (FRotator*)((uint8_t*)pc + offRot);
     FRotator save = *r;
     r->Yaw = Norm16(ToRot(atan2f(Fw.y, Fw.x)));
     r->Pitch = Norm16(ToRot(atan2f(Fw.z, sqrtf(Fw.x * Fw.x + Fw.y * Fw.y))));
     r->Roll = 0;
-    float t = 2000.0f;
-    FVector hit;
-    if (UE2_TargetLocation(pc, hit)) t = dot(sub(v3(hit.X, hit.Y, hit.Z), eye), Fw);
+    float t = AimDepth(pc, muzzle, Fw);
     uint8_t type = LeftTargetType(pc);                      // still aimed down the left barrel
     *r = save;
-    if (t < 40.0f) t = 40.0f;
-    if (t > 10000.0f) t = 10000.0f;
     V3 p = add(muzzle, mul(Fw, t));
     FVector pos = { p.x, p.y, p.z };
     VR_SetReticle2(true, pos, TargetColor(type));
@@ -3545,7 +3581,7 @@ static void DualUpdate(float dt)
     if (g_leftCharge < 1.0f) { if (eLTrig.pressed) Buzz(0, 600, 0.02); return; }
 
     V3 Fw = ToWorldDir(g_hand[0].aim.F);
-    V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, g_cfg.muzzleForward));
+    V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
     {   // from the end of the barrel you see
         WeaponCfg* w = GetWeaponCfg(g_weaponName);
         V3 gF, gR, gU, gO;
@@ -4114,10 +4150,12 @@ static int RlLockReticleOff() { return RlOffsets() ? g_rlo.lockRet : -1; }
 // Its lock-on, as the helmet shows it round the middle of your view - a ring at twice its size, at half strength in the
 // crosshair's colour, shrinking to its own size as a lock-on nears (the trigger held on an enemy), light red once it's
 // locked on and flashing once it's locked on a second time - shown round your gun's crosshair instead: the ring's size
-// (times the crosshair's) and colour. False: not the rocket launcher (or its lock-on can't be read).
-static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col)
+// (times the crosshair's) and colour. False: not the rocket launcher (or its lock-on can't be read). locking: a lock-on
+// is under way or made (not just the launcher out) - with the crosshair off, the ring shows only then.
+static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col, bool* locking)
 {
     ring = 0.0f; col = 0;
+    if (locking) *locking = false;
     if (!RlIsLauncher(w) || !RlOffsets()) return false;
     const uint8_t* p = (const uint8_t*)w;
     auto flag = [&](int off, uint32_t mask) { return off >= 0 && (*(const uint32_t*)(p + off) & mask) != 0; };
@@ -4125,12 +4163,14 @@ static bool RlLockRing(void* w, uint32_t baseCol, float& ring, uint32_t& col)
     if (second || first) {                                       // locked on: its own size, light red (flashing: twice)
         uint32_t a = second ? (sinf((float)fmod(NowSec(), 1000.0) * 20.0f) >= 0.0f ? 0xFFu : 0x91u) : 0xDCu;
         ring = 1.9f; col = (a << 24) | 0xFF8282u;
+        if (locking) *locking = true;
         return true;
     }
     float t = 0.0f;                                              // locking on: how near (0 - 1)
     if (flag(g_rlo.tgtOff, g_rlo.tgtMask) && g_rlo.elapsedOff >= 0 && g_rlo.timerOff >= 0) {
         float el = *(const float*)(p + g_rlo.elapsedOff), tm = *(const float*)(p + g_rlo.timerOff);
         if (tm > 0.01f && el == el) t = el / tm < 0.0f ? 0.0f : el / tm > 1.0f ? 1.0f : el / tm;
+        if (locking) *locking = t > 0.0f;
     }
     ring = 1.9f * (1.0f + 0.6f * (1.0f - t));                     // (as the helmet's: 2 shrinking to 1.25)
     col = (((baseCol >> 24) / 2) << 24) | (baseCol & 0xFFFFFFu);
@@ -8391,7 +8431,7 @@ static void Scope_Update()
         if (g_scFade < 0.0f) g_scFade = 0.0f; if (g_scFade > 1.0f) g_scFade = 1.0f;
     }
     // converge on what the barrel points at - smoothed, so the edge of a wall doesn't make the view jump
-    float aim = g_aimDist > 40.0f ? g_aimDist : 40.0f;
+    float aimLo = 40.0f * BodyUnits(), aim = g_aimDist > aimLo ? g_aimDist : aimLo;
     if (g_scConv <= 0.0f || !can) g_scConv = aim;
     else {
         float k = 1.0f - expf(-dt / 0.15f);
@@ -8436,8 +8476,8 @@ bool Motion_ScopeCamera(FVector& loc, FRotator& rot, float Fo[3], float Ro[3], f
     V3 E, Ob, X, Y, Z, F, R, U; float km;
     if (!g_haveEye || !ScopeFrameT(E, Ob, X, Y, Z, km) || !GunAxes(F, R, U)) return false;
     V3 Ow = ToWorldPos(Ob), Xw = ToWorldDir(X), Zw = ToWorldDir(Z), Fw = ToWorldDir(F);
-    V3 muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, g_cfg.muzzleForward));
-    V3 p = add(muzzle, mul(Fw, g_scConv > 40.0f ? g_scConv : 2000.0f));
+    V3 muzzle = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
+    V3 p = add(muzzle, mul(Fw, g_scConv > 1.0f ? g_scConv : 2000.0f));   // (2000: not worked out yet)
     V3 D = norm(sub(p, Ow));
     if (dot(D, Xw) < 0.985f) D = Xw;                           // (way off: straight along the scope)
     V3 Up = norm(sub(Zw, mul(D, dot(Zw, D))));
@@ -10746,16 +10786,23 @@ static void Turret_Crosshair(void* pc)
     void* was[2] = { g_hideMat[0], g_hideMat[1] };
     g_hideMat[1] = nullptr;
     void* fp = PawnWeapon();
-    if (g_cfg.crosshair && g_cfg.hideGameCrosshair && fp && g_offReticle >= 0 && !IsBadReadPtr((uint8_t*)fp + g_offReticle, 4)) {
-        static void* fpW = nullptr; static void* fpM = nullptr;
+    static void* fpW = nullptr; static void* fpM = nullptr;    // (the turret gun's own crosshair, taken off it)
+    // the game's own hidden whether or not ours is drawn (Crosshair off: none at all), as on foot
+    if (fp && g_offReticle >= 0 && !IsBadReadPtr((uint8_t*)fp + g_offReticle, 4)) {
         void** slot = (void**)((uint8_t*)fp + g_offReticle);
         if (fpW != fp) { fpW = fp; fpM = nullptr; }
-        if (*slot && UE2_IsLive(*slot)) {
-            fpM = *slot; *slot = nullptr;
-            char cn[64] = ""; UE2_ClassName(fpM, cn, sizeof(cn));
-            Log("Turret: its crosshair (%s) taken out of the middle of your view - yours is where the gun points", cn);
+        if (g_cfg.hideGameCrosshair) {
+            if (*slot && UE2_IsLive(*slot)) {
+                fpM = *slot; *slot = nullptr;
+                char cn[64] = ""; UE2_ClassName(fpM, cn, sizeof(cn));
+                Log("Turret: its crosshair (%s) taken out of the middle of your view - yours is where the gun points", cn);
+            }
+            g_hideMat[0] = fpM;
+        } else {                                                // the game's back: put back on the gun
+            if (!*slot && fpM && UE2_IsLive(fpM)) { *slot = fpM; Log("Turret: its own crosshair put back"); }
+            fpM = nullptr;
+            g_hideMat[0] = nullptr;
         }
-        g_hideMat[0] = fpM;
     } else g_hideMat[0] = nullptr;
     if (was[0] != g_hideMat[0] || was[1] != g_hideMat[1]) ++g_hideGen;
 }
