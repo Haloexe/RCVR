@@ -247,6 +247,9 @@ static float g_fovTriesAt = -1.0f;
 
 float VR_GameFov() { return g_curFov; }
 float VR_TargetFov() { return g_active ? TargetFov() : 0.0f; }
+// The field of view of the game's normal (unzoomed) view as the headset shows it, in degrees (0: not known). The game's
+// 3D helmet visor is drawn at it (ue2.cpp hkActorScene), so it shows at its own size, as the world does.
+float VR_NormalFov() { float t = g_active ? NormalT() : 0.0f; return t > 0.0f ? 2.0f * atanf(t) * 180.0f / kPi : 0.0f; }
 
 float VR_FovToApply()
 {

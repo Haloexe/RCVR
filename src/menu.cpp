@@ -106,7 +106,7 @@ static Item g_items[] = {
       "Multiplies your real eye distance. 1.00 is true to life." },
     { IT_BOOL,   "Hide screen effects",    "HideFrameFx", 0, &g_cfg.hideFrameFx, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "Skips the game's full-screen copy effects (shake ripples, healing glow) that show as a black square in VR." },
     { IT_BOOL,   "Game's helmet visor",    "GameVisor", 0, &g_cfg.gameVisor, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
-      "On: the game's own Helmet option works in VR - with it on, the HUD on the commando's 3D helmet visor, as in the game. RCVR puts the visor in front of each eye, so it shouldn't double up (new: say if it does). Off: the HUD is drawn flat in the middle of your view, whatever the game's Helmet option says." },
+      "On: the game's own Helmet option works in VR - with it on, the HUD on the commando's 3D helmet visor, as in the game. RCVR puts the visor in front of each eye and draws it at the headset's field of view, so it shouldn't double up or come out oversized (new: say if it does). Off: the HUD is drawn flat in the middle of your view, whatever the game's Helmet option says." },
     { IT_BOOL,   "Game's screen flashes and tints", "ScreenTint", 0, &g_cfg.screenTint, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "The game's white-outs, black-outs and colour tints (the prologue's scene changes and growth tank, an electric shock, death) in the headset, as the game mixes them into its picture." },
     { IT_BOOL,   "Night vision look",      "NightVision", 0, &g_cfg.nightVision, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,

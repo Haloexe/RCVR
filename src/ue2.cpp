@@ -197,6 +197,7 @@ static int ReadPropOffsets(const char* pathA, const char* pathB, int expectedGap
 static void* g_viewPC = nullptr;
 static void* g_focusMenu = nullptr;            // the game's menu that last drew with the focus (DrawMenu) - the laser pointer
 static DWORD g_focusMenuTick = 0;              // when it last drew with the focus
+static void* g_visorHud = nullptr;             // the HUD actor - the game's 3D visor (CTHUD.PreRender's): hkActorScene
 static float g_lzX = 0.0f, g_lzY = 0.0f;       // the laser's dot on the game's picture (its pixels), while it has the mouse...
 static DWORD g_lzMs = 0;                       // ...and when it was last there
 static float g_cvOrg[2] = { 0.0f, 0.0f };      // the canvas the focused menu last drew on: where it starts on the picture
@@ -433,6 +434,7 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
         // helmet visor in VR (GameVisor=1) to the eye being drawn: put at the point between your eyes, a few
         // centimetres in front of them, each eye saw it well off to its side and the HUD on it doubled.
         Motion_SetHudActor(self);
+        g_visorHud = self;
         if (VR_InScreenMode() || !VR_IsActive()) break;
         if (g_offLocation < 0) { FindHudOffsets(self); if (g_offLocation < 0) break; }
         FVector loc; FRotator rot;
@@ -2758,6 +2760,8 @@ static void __fastcall hkDrawActor(void* canvas, void* edx, void* actor, int wir
 // matrix at +0x60 (2/W ... -2/H, centre in the translation row). World-anchored labels (squad
 // names over their heads, target brackets, marker icons) are drawn elsewhere and stay put.
 static int      g_hudScope = 0;        // inside UHelmet::DrawHUD (or the subtitles)
+static bool     g_visorPass = false;   // this view's HUD goes onto the game's own 3D visor (GameVisor=1, its option on): as
+                                       // the game lays it out - the visor is drawn at its own size (hkActorScene)
 static int      g_hudFxScope = 0;      // inside the visor effects (rain, splats): leave alone
 static int      g_genDepth = 0;        // nesting of canvas calls (only the outermost moves vertices)
 static unsigned g_canvasFlushes = 0;   // FCanvasUtil::Flush calls (the vertex list restarts at 0)
@@ -2775,6 +2779,16 @@ static void HudMoveVerts(void* cu, int start)
     float cx = -M[12] / m00, cy = -M[13] / m11;            // pixel that lands on the screen centre
     if (!(cx > 0.2f * W && cx < 0.8f * W)) cx = 0.5f * W;
     if (!(cy > 0.2f * H && cy < 0.8f * H)) cy = 0.5f * H;
+    if (g_visorPass) {                                       // the HUD drawn onto the game's visor: its own layout
+        IDirect3DDevice9* dev = VR_Device();                 // (into the frame effects' texture - not the screen: a level
+        IDirect3DSurface9* rt = nullptr; IDirect3DSurface9* bb = nullptr;   //  or a moment without the visor draws it flat)
+        bool offscreen = false;
+        if (dev && SUCCEEDED(dev->GetRenderTarget(0, &rt)) && rt) {
+            if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) { offscreen = rt != bb; bb->Release(); }
+            rt->Release();
+        }
+        if (offscreen) return;
+    }
     float sx, sy, dy;
     if (!VR_HudCanvasMap(W, H, sx, sy, dy)) return;
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
@@ -2868,7 +2882,8 @@ static uint32_t  g_visorMask = 0;
 static uint32_t* g_visorSet[2] = {};       // the bools set aside for this view (the controller, its HUD's owner)
 static void VisorSetAside(void* viewport)
 {
-    if (g_cfg.gameVisor || !VR_Ready() || !viewport || IsBadReadPtr(viewport, 0x34)) return;
+    g_visorPass = false;
+    if (!VR_Ready() || !viewport || IsBadReadPtr(viewport, 0x34)) return;
     if (g_visorOff == -2) {
         static int tries = 0; static DWORD at = 0;
         DWORD now = GetTickCount();
@@ -2895,6 +2910,15 @@ static void VisorSetAside(void* viewport)
         if (!o || !LooksLikeUObject(o) || (pcCls && !IsA(o, pcCls))) continue;
         uint32_t* p = (uint32_t*)((uint8_t*)o + g_visorOff);
         if (!(*p & g_visorMask)) continue;
+        if (g_cfg.gameVisor) {                                     // kept: the game's own visor, in front of each eye
+            if (!g_visorPass) {
+                static bool said = false;
+                if (!said) { said = true; Log("Visor: the game's Visor option is on and kept (GameVisor=1) - its 3D visor is put in front "
+                                              "of each eye, drawn at the headset view's own field, its HUD as the game lays it out"); }
+            }
+            g_visorPass = true;
+            continue;
+        }
         *p &= ~g_visorMask;
         g_visorSet[i] = p;
         static bool said = false;
@@ -2915,8 +2939,31 @@ static void __fastcall hkPlayerScene(void* self, void* edx, void* ri)
     bool outer = g_sceneDepth++ == 0;
     if (outer && self && !IsBadReadPtr(self, 8)) VisorSetAside(*(void**)((uint8_t*)self + 4));   // (FSceneNode::Viewport)
     oPlayerScene(self, edx, ri);
-    if (outer) VisorPutBack();                                     // (no helmet drawn this time: put back here)
+    if (outer) { VisorPutBack(); g_visorPass = false; }            // (no helmet drawn this time: put back here)
     --g_sceneDepth;
+}
+
+// ---- the game's 3D helmet visor's own view. UHelmet::DrawHelmet draws the visor (the HUD actor, its HUD on it) through
+// an FActorSceneNode of its own: the camera from PlayerCalcView (in VR the eye's), and a field of view of its own - the
+// game's, for a 4:3 screen. The headset shows every picture the game draws as if at the normal view's field (124 degrees
+// or so): drawn at its own narrower one the visor came out twice its size, its HUD pushed out to the edges of your view.
+// Drawn at the normal view's field it shows at its own size, as the world round it does.
+typedef void* (__fastcall* ActorScene_t)(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
+                                         const FVector* loc, const FRotator* rot, float fov, int flag);
+static ActorScene_t oActorScene = nullptr;
+float VR_NormalFov();
+static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
+                                     const FVector* loc, const FRotator* rot, float fov, int flag)
+{
+    if (g_visorPass && actor && actor == g_visorHud && g_cfg.gameVisor && VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass()) {
+        float f = VR_NormalFov();
+        if (f > 30.0f && f < 170.0f) {
+            static int logs = 0;
+            if (logs++ < 2) Log("Visor: the game's 3D visor drawn at the headset view's %.1f degrees (the game's own: %.1f) - at its own size", f, fov);
+            fov = f;
+        }
+    }
+    return oActorScene(self, edx, vp, rt, actor, camActor, loc, rot, fov, flag);
 }
 
 // ---- the frame effects' motion blur. They keep an accumulator: each picture is blended over the one before it
@@ -4404,6 +4451,12 @@ bool UE2_InstallHooks()
                 Log("UE2: FPlayerSceneNode::Render hooked at %p (with the game's Visor option on, its HUD is drawn flat in VR)", ps);
             else
                 Log("UE2: FPlayerSceneNode::Render not hooked (%p) - with the game's Visor option on, its 3D visor is drawn as it is", ps);
+            void* as = FindExport(engine, "??0FActorSceneNode@@QAE@PAVUViewport@@PAVFRenderTarget@@PAVAActor@@2ABVFVector@@ABVFRotator@@MH@Z",
+                                  "??0FActorSceneNode@@QAE@PAV");
+            if (as && MH_CreateHook(as, (void*)hkActorScene, (void**)&oActorScene) == MH_OK && MH_EnableHook(as) == MH_OK)
+                Log("UE2: FActorSceneNode hooked at %p (the game's 3D visor drawn at the headset view's field)", as);
+            else
+                Log("UE2: FActorSceneNode not hooked (%p) - the game's 3D visor is drawn at its own field (bigger in VR)", as);
         }
         void* da = FindExport(engine, "?DrawActor@UCanvas@@QAEXPAVAActor@@HHM@Z", "?DrawActor@UCanvas@@");
         if (da && MH_CreateHook(da, (void*)hkDrawActor, (void**)&oDrawActor) == MH_OK && MH_EnableHook(da) == MH_OK)
