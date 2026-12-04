@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v139"
+#define RCVR_VERSION "v140"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -104,6 +104,8 @@ struct Config {
     bool  commandoGloves     = true;
     bool  hideFrameFx        = true;   // skip full-screen frame-copy effects (they break in VR: the black square)
     bool  screenTint         = true;   // the game's screen colour (white-outs, tints, black-outs: ColorAdd / ColorMultiply) in the headset
+    bool  gameVisor          = false;  // the game's Visor option kept in VR (its 3D visor, placed between your eyes: it doubles);
+                                       // off = its HUD drawn flat in the middle of the view, as with the option off
     bool  nightVision        = true;   // the helmet's low-light mode drawn as the game draws it (black and white, grain, visor)
     bool  nightVisionVisor   = true;   // ...framed by the visor's window, as in the game
     float nightVisionGrain   = 1.0f;   // ...its film grain x the game's
@@ -212,7 +214,8 @@ struct Config {
     float handOffsetOut      = 0.0f;   //   outward (back of hand)
     float handOffsetUp       = -0.015f;//   up
     float handPitch = 0, handYaw = 0, handRoll = 0;   // glove rotation trims (degrees)
-    // game keys pressed for controller buttons (Unreal key codes = the game's default bindings)
+    // game keys pressed for controller buttons (Unreal key codes = the game's default bindings; left at those, each
+    // follows the player's own binding of its action - bindings.cpp)
     int   keyFire = 0x01, keyAltFire = 'E', keyJump = 0x20, keyReload = 'R', keyGrenade = 0x02,
           keyUse = 'F', keyMenu = 0x1B, keyHeadlamp = 'X', keyCrouch = 'C';
     float screenDistance     = 2.5f;   // metres to the virtual screen (menus)
@@ -220,6 +223,10 @@ struct Config {
 };
 extern Config g_cfg;
 void LoadConfig(const char* iniPath);
+// bindings.cpp: the other keys RCVR presses (the game's defaults: Shift, F1-F4, the mouse wheel), and the check - every
+// two seconds, from the game's thread - that moves each key with the player's own binding of its action (true: moved)
+extern int g_keyWalk, g_keyOrder[4], g_keyNextWeapon, g_keyPrevWeapon;
+bool Bindings_Update();
 
 // ---------------------------------------------------------------- UE2 types (match engine layout)
 struct FVector  { float X, Y, Z; };

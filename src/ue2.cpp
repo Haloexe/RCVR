@@ -2790,11 +2790,118 @@ static void __fastcall hkHelmetFX(void* self, void* edx, void* vp, void* ri)
 // theirs)? Asked as AccumulateWorkingTarget comes. Those passes are left out while RCVR draws the low-light look
 // (with nothing drawn off-screen they'd only draw their empty textures over it).
 static HelmetDraw_t oDrawHelmet = nullptr, oSetWorkingTarget = nullptr, oAccumulateWT = nullptr, oMipWT = nullptr, oDrawAccum = nullptr;
+static void VisorPutBack();
 static void __fastcall hkDrawHelmet(void* self, void* edx, void* vp, void* ri)
 {
     if (!VR_ScopePass()) { NightVision_NoteHelmet(self); NightVision_BeforeHelmet(VR_Device()); }
     oDrawHelmet(self, edx, vp, ri);
+    VisorPutBack();                                                // (the menus drawn after it see the player's own setting)
 }
+
+// ---- the game's Visor option (PlayerController.bVisor). With it on, the game draws its HUD into a texture and shows it
+// on a 3D helmet visor a few centimetres in front of the camera - placed for one point between your eyes, so each eye
+// sees it well off to its side: the HUD doubled ("USE BACTA TO HEAL" twice). In VR (GameVisor=0, the default) the option
+// is set aside while the game draws its view (FPlayerSceneNode::Render, which decides there whether to draw the HUD into
+// that texture) until its helmet is drawn (UHelmet::DrawHelmet, which picks the 3D visor or the plain HUD): the game
+// takes the path it takes with the option off - the HUD drawn flat, which RCVR fits into the middle of the view. It's
+// put back straight after, so the menus drawn after the helmet, the game's scripts and its saved settings all keep the
+// player's own choice.
+static UObjectPtr FindClassObj(const char* cls);
+static bool IsA(void* obj, void* cls);
+bool UE2_BoolProp(const char* cls, const char* name, int& off, uint32_t& mask);
+static int       g_visorOff = -2;          // the bool's dword: -2 not looked for yet, -1 not found
+static uint32_t  g_visorMask = 0;
+static uint32_t* g_visorSet[2] = {};       // the bools set aside for this view (the controller, its HUD's owner)
+static void VisorSetAside(void* viewport)
+{
+    if (g_cfg.gameVisor || !VR_Ready() || !viewport || IsBadReadPtr(viewport, 0x34)) return;
+    if (g_visorOff == -2) {
+        static int tries = 0; static DWORD at = 0;
+        DWORD now = GetTickCount();
+        if (at && now - at < 3000) return;                         // (reflection not ready yet: again in a while)
+        at = now | 1;
+        int off = -1; uint32_t m = 0;
+        if (UE2_BoolProp("PlayerController", "bVisor", off, m)) { g_visorOff = off; g_visorMask = m; }
+        else if (++tries >= 10) { g_visorOff = -1; Log("Visor: PlayerController.bVisor not found - the game's Visor option is left as it is"); }
+        if (g_visorOff < 0) return;
+    }
+    if (g_visorOff < 0) return;
+    static UObjectPtr pcCls = nullptr;
+    static int offHud = -2, offOwner = -2;
+    if (!pcCls) pcCls = FindClassObj("PlayerController");
+    if (offHud == -2) offHud = UE2_PropOffsetIn("PlayerController", "myHUD");
+    if (offOwner == -2) offOwner = UE2_PropOffsetIn("HUD", "PlayerOwner");
+    void* who[2] = { *(void**)((uint8_t*)viewport + 0x30), nullptr };   // UViewport::Actor: the player's controller
+    if (who[0] && LooksLikeUObject(who[0]) && offHud > 0 && offOwner > 0) {
+        void* hud = *(void**)((uint8_t*)who[0] + offHud);           // ...and the one its HUD draws for (DrawHelmet asks that one)
+        if (hud && LooksLikeUObject(hud)) { void* o = *(void**)((uint8_t*)hud + offOwner); if (o != who[0]) who[1] = o; }
+    }
+    for (int i = 0; i < 2; ++i) {
+        void* o = who[i];
+        if (!o || !LooksLikeUObject(o) || (pcCls && !IsA(o, pcCls))) continue;
+        uint32_t* p = (uint32_t*)((uint8_t*)o + g_visorOff);
+        if (!(*p & g_visorMask)) continue;
+        *p &= ~g_visorMask;
+        g_visorSet[i] = p;
+        static bool said = false;
+        if (!said) { said = true; Log("Visor: the game's Visor option is on - in VR its HUD is drawn flat in the middle of your view instead "
+                                      "of on its 3D visor, which is placed for one point between your eyes and doubles up (GameVisor=1 in "
+                                      "rcvr.ini keeps the game's visor); the option itself is left as you set it"); }
+    }
+}
+static void VisorPutBack()
+{
+    for (auto& p : g_visorSet) if (p) { *p |= g_visorMask; p = nullptr; }
+}
+typedef void (__fastcall* SceneRender_t)(void* self, void* edx, void* ri);
+static SceneRender_t oPlayerScene = nullptr;
+static int g_sceneDepth = 0;
+static void __fastcall hkPlayerScene(void* self, void* edx, void* ri)
+{
+    bool outer = g_sceneDepth++ == 0;
+    if (outer && self && !IsBadReadPtr(self, 8)) VisorSetAside(*(void**)((uint8_t*)self + 4));   // (FSceneNode::Viewport)
+    oPlayerScene(self, edx, ri);
+    if (outer) VisorPutBack();                                     // (no helmet drawn this time: put back here)
+    --g_sceneDepth;
+}
+
+// ---- the frame effects' motion blur. They keep an accumulator: each picture is blended over the one before it
+// (UFrameFX::AccumulateWorkingTarget: by 255 less FrameFX.Blur, the controller's Blur and the vision mode's MotionBlur -
+// the low-light mode has some). In VR the picture before is the other eye's (or the scope's view), so anything near - the
+// gun in your hand - showed twice, a ghost of it beside it. In VR each picture replaces the one before: those three are
+// 0 for that pass, and put back after it.
+struct AccumNoBlur {
+    uint8_t* b1 = nullptr; uint8_t v1 = 0;     // FrameFX.Blur
+    uint8_t* b2 = nullptr; uint8_t v2 = 0;     // its VisionMode's MotionBlur
+    int*     b3 = nullptr; int     v3 = 0;     // PlayerController.Blur
+    AccumNoBlur(void* ffx, void* viewport)
+    {
+        if (!VR_Ready() || !ffx || !LooksLikeUObject(ffx)) return;
+        static int oBlur = -2, oVM = -2, oMB = -2, oPcBlur = -2;
+        static UObjectPtr pcCls = nullptr;
+        if (oBlur == -2) {
+            oBlur = UE2_PropOffsetIn("FrameFX", "Blur");       oVM = UE2_PropOffsetIn("FrameFX", "VisionMode");
+            oMB = UE2_PropOffsetIn("VisionMode", "MotionBlur"); oPcBlur = UE2_PropOffsetIn("PlayerController", "Blur");
+            pcCls = FindClassObj("PlayerController");
+        }
+        if (oBlur > 0) { b1 = (uint8_t*)ffx + oBlur; v1 = *b1; *b1 = 0; }
+        if (oVM > 0 && oMB > 0) {
+            void* vm = *(void**)((uint8_t*)ffx + oVM);
+            if (vm && LooksLikeUObject(vm)) { b2 = (uint8_t*)vm + oMB; v2 = *b2; *b2 = 0; }
+        }
+        if (oPcBlur > 0 && viewport && !IsBadReadPtr(viewport, 0x34)) {
+            void* pc = *(void**)((uint8_t*)viewport + 0x30);
+            if (pc && LooksLikeUObject(pc) && (!pcCls || IsA(pc, pcCls))) { b3 = (int*)((uint8_t*)pc + oPcBlur); v3 = *b3; *b3 = 0; }
+        }
+        static int logs = 0, l1 = 0, l2 = 0, l3 = 0;
+        if ((v1 || v2 || (v3 & 0xFF)) && (v1 != l1 || v2 != l2 || v3 != l3) && logs < 6) {
+            ++logs; l1 = v1; l2 = v2; l3 = v3;
+            Log("Frame effects: their motion blur left out in VR (FrameFX.Blur %d, the vision mode's MotionBlur %d, the controller's "
+                "Blur %d) - it blended each eye's picture with the other eye's", v1, v2, v3);
+        }
+    }
+    ~AccumNoBlur() { if (b1) *b1 = v1; if (b2) *b2 = v2; if (b3) *b3 = v3; }
+};
 static void __fastcall hkSetWorkingTarget(void* self, void* edx, void* vp, void* ri)
 {
     oSetWorkingTarget(self, edx, vp, ri);
@@ -2811,7 +2918,9 @@ static void __fastcall hkSetWorkingTarget(void* self, void* edx, void* vp, void*
 static void __fastcall hkAccumulateWT(void* self, void* edx, void* vp, void* ri)
 {
     if (!VR_ScopePass()) NightVision_FrameFxWorld();
-    if (!NightVision_SkipFrameFx()) oAccumulateWT(self, edx, vp, ri);
+    if (NightVision_SkipFrameFx()) return;
+    AccumNoBlur nb(self, vp);                                      // (each eye's picture on its own: see AccumNoBlur)
+    oAccumulateWT(self, edx, vp, ri);
 }
 static void __fastcall hkMipWT(void* self, void* edx, void* vp, void* ri)        { if (!NightVision_SkipFrameFx()) oMipWT(self, edx, vp, ri); }
 static void __fastcall hkDrawAccum(void* self, void* edx, void* vp, void* ri)    { if (!NightVision_SkipFrameFx()) oDrawAccum(self, edx, vp, ri); }
@@ -3750,6 +3859,83 @@ int UE2_SetMenuMouse(float bx, float by, float cx, float cy, unsigned bw, unsign
     return written;
 }
 
+// ---- the game's key bindings as it has them now (bindings.cpp). The input object (Engine.Input) keeps one string per
+// key - the command that key runs - one after another in the keys' order (its properties are named after the keys:
+// LeftMouse, RightMouse...), loaded from System\User.ini with the player's profile's own User.ini over it, and changed
+// there by the game's Controls menu.
+static void*    g_inCls = nullptr;
+static void*    g_inObj = nullptr;
+static int      g_inBase = -2;                 // offset of key 0's string: -2 not looked for yet, -1 unknown
+static unsigned g_inGen = 0;
+static DWORD    g_inScanAt = 0;
+static bool ReadAnsiFString(const uint8_t* p, char* out, int outLen)   // (8 bytes: data, count with the terminator)
+{
+    out[0] = 0;
+    if (IsBadReadPtr(p, 8)) return false;
+    const char* d = *(const char* const*)p;
+    int n = *(const int*)(p + 4) & 0x1FFFFFFF;
+    if (!d || n <= 0) return true;                                     // (an empty one)
+    if (n > 8192 || IsBadReadPtr(d, n)) return false;
+    int k = 0;
+    for (; k < n - 1 && k < outLen - 1 && d[k]; ++k) out[k] = d[k];
+    out[k] = 0;
+    return true;
+}
+static bool FindInputObj()
+{
+    if (g_inBase == -2) {
+        static int tries = 0; static DWORD at = 0;
+        if (!LearnPropSlot() || !pStaticFindObject || !g_objTable) {   // (the engine's reflection not ready: again in a while)
+            DWORD now = GetTickCount();
+            if (at && now - at < 5000) return false;
+            at = now | 1;
+            if (++tries >= 6) { g_inBase = -1; Log("Key bindings: no object table - the game's bindings can't be read"); }
+            return false;
+        }
+        g_inBase = -1;
+        int l = UE2_PropOffsetIn("Input", "LeftMouse"), r = UE2_PropOffsetIn("Input", "RightMouse"), m4 = UE2_PropOffsetIn("Input", "Mouse4");
+        if (l > 8 && r == l + 8 && m4 == l + (0xC1 - 1) * 8) g_inBase = l - 8;   // (8 bytes a string; Mouse4 is key 0xC1)
+        else { Log("Key bindings: the game's input object isn't laid out as expected (LeftMouse +0x%X, RightMouse +0x%X, Mouse4 +0x%X) - "
+                   "RCVR presses its own keys", l, r, m4); return false; }
+        for (int i = 0, n = g_objTable->num & 0x1FFFFFFF; !g_classClass && g_objTable->data && i < n && i < 4096; ++i)
+            UE2_LearnClassClass(g_objTable->data[i]);                  // (any live object: its class's class is Class)
+        g_inCls = g_classClass ? pStaticFindObject(g_classClass, (UObjectPtr)-1, "Input", 0) : nullptr;
+        if (!g_inCls || !IsClassObj(g_inCls)) { g_inCls = nullptr; g_inBase = -1; Log("Key bindings: the game's Input class not found"); return false; }
+        LearnSuper(g_inCls);
+    }
+    if (g_inBase < 0) return false;
+    if (g_inObj && (g_inGen != UE2_ObjectsGen()) && !LooksLikeUObject(g_inObj)) g_inObj = nullptr;
+    g_inGen = UE2_ObjectsGen();
+    if (g_inObj) return true;
+    DWORD now = GetTickCount();
+    if (g_inScanAt && now - g_inScanAt < 5000) return false;           // (not made yet: looked for again now and then)
+    g_inScanAt = now | 1;
+    void** d = g_objTable->data;
+    int n = g_objTable->num & 0x1FFFFFFF, found = 0;
+    for (int i = 0; i < n; ++i) {
+        void* o = d[i];
+        if (!o || o == g_inCls || !IsA(o, g_inCls)) continue;              // (the table's objects are live: no read checks)
+        if (IsBadReadPtr((uint8_t*)o + g_inBase, 0xFF * 8)) continue;
+        char b[64];
+        if (!ReadAnsiFString((uint8_t*)o + g_inBase + 8, b, sizeof(b))) continue;   // (its LeftMouse string must read)
+        if (!found++) g_inObj = o;
+    }
+    static int logs = 0;
+    if (g_inObj && logs++ < 4) {
+        char full[256] = "?";
+        if (pGetFullName) pGetFullName((UObjectPtr)g_inObj, nullptr, full);
+        Log("Key bindings: the game's input object %s (%d about), its keys' commands from +0x%X", full, found, g_inBase);
+    }
+    return g_inObj != nullptr;
+}
+// The command the game runs for key `ik` now ("" when the key has none). False while the game's input can't be read.
+bool UE2_KeyBinding(int ik, char* out, int outLen)
+{
+    if (outLen > 0) out[0] = 0;
+    if (ik <= 0 || ik > 0xFE || outLen < 2 || !FindInputObj()) return false;
+    return ReadAnsiFString((uint8_t*)g_inObj + g_inBase + ik * 8, out, outLen);
+}
+
 // ---- the laser as the game's mouse (laser.cpp). MouseX / MouseY under the dot put a click in the right place (a press
 // looks for the button under them: AMenuBase's mouse-down calls HandleMouseMove(false)), but a menu only draws its
 // arrow there, and only lights up the button under it as it moves, while it believes a mouse is in use: bShowMouseCursor
@@ -4079,6 +4265,13 @@ bool UE2_InstallHooks()
                 else Log("UE2: night vision hook missing: %s", h.name);
             }
             Log("UE2: night vision hooks %d/%d", nn, nAll);
+        }
+        {   // the game's Visor option set aside while it draws its view (see VisorSetAside)
+            void* ps = (void*)GetProcAddress(engine, "?Render@FPlayerSceneNode@@UAEXPAVFRenderInterface@@@Z");
+            if (ps && MH_CreateHook(ps, (void*)hkPlayerScene, (void**)&oPlayerScene) == MH_OK && MH_EnableHook(ps) == MH_OK)
+                Log("UE2: FPlayerSceneNode::Render hooked at %p (with the game's Visor option on, its HUD is drawn flat in VR)", ps);
+            else
+                Log("UE2: FPlayerSceneNode::Render not hooked (%p) - with the game's Visor option on, its 3D visor is drawn as it is", ps);
         }
         void* da = FindExport(engine, "?DrawActor@UCanvas@@QAEXPAVAActor@@HHM@Z", "?DrawActor@UCanvas@@");
         if (da && MH_CreateHook(da, (void*)hkDrawActor, (void**)&oDrawActor) == MH_OK && MH_EnableHook(da) == MH_OK)

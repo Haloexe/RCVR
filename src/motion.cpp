@@ -299,8 +299,8 @@ void Motion_SetInputEvent(void* fn) { g_inputEvent = (InputEvent_t)fn; }
 
 enum { IST_Press = 1, IST_Hold = 2, IST_Release = 3 };
 enum {
-    IK_LeftMouse = 0x01, IK_RightMouse = 0x02, IK_Enter = 0x0D, IK_Shift = 0x10, IK_Escape = 0x1B, IK_Space = 0x20,
-    IK_Left = 0x25, IK_Up = 0x26, IK_Right = 0x27, IK_Down = 0x28, IK_WheelUp = 0xEC, IK_WheelDown = 0xED,
+    IK_LeftMouse = 0x01, IK_RightMouse = 0x02, IK_MiddleMouse = 0x04, IK_Enter = 0x0D, IK_Shift = 0x10, IK_Escape = 0x1B, IK_Space = 0x20,
+    IK_Left = 0x25, IK_Up = 0x26, IK_Right = 0x27, IK_Down = 0x28, IK_Mouse4 = 0xC1, IK_Mouse5 = 0xC2, IK_WheelUp = 0xEC, IK_WheelDown = 0xED,
 };
 static bool  g_keyHeld[256];
 static char  g_ctrlState[64] = "";       // the player controller's UnrealScript state (from PlayerTick)
@@ -339,7 +339,8 @@ static DWORD WINAPI InputMain(void*)
             LeaveCriticalSection(&g_inCs);
             if (!have) break;
             bool press = in.type == INPUT_KEYBOARD ? !(in.ki.dwFlags & KEYEVENTF_KEYUP)
-                                                   : (in.mi.dwFlags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_WHEEL)) != 0;
+                                                   : (in.mi.dwFlags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_MIDDLEDOWN |
+                                                                       MOUSEEVENTF_XDOWN | MOUSEEVENTF_WHEEL)) != 0;
             if (press && !GameHasFocus()) continue;          // (another window came to the front meanwhile: never into it)
             LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
             SendInput(1, &in, sizeof(in));
@@ -383,10 +384,15 @@ void Motion_InputStats()
 static void SendRaw(int key, bool down)
 {
     INPUT in = {};
-    if (key == IK_LeftMouse || key == IK_RightMouse) {
+    if (key == IK_LeftMouse || key == IK_RightMouse || key == IK_MiddleMouse) {
         in.type = INPUT_MOUSE;
-        in.mi.dwFlags = key == IK_LeftMouse ? (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP)
-                                            : (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP);
+        in.mi.dwFlags = key == IK_LeftMouse  ? (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP)
+                      : key == IK_RightMouse ? (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP)
+                                             : (down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP);
+    } else if (key == IK_Mouse4 || key == IK_Mouse5) {           // (the side buttons: a player's own binding - bindings.cpp)
+        in.type = INPUT_MOUSE;
+        in.mi.dwFlags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+        in.mi.mouseData = key == IK_Mouse4 ? XBUTTON1 : XBUTTON2;
     } else if (key == IK_WheelUp || key == IK_WheelDown) {
         if (!down) return;
         in.type = INPUT_MOUSE;
@@ -396,7 +402,9 @@ static void SendRaw(int key, bool down)
         in.type = INPUT_KEYBOARD;
         in.ki.wScan = (WORD)MapVirtualKeyA((UINT)key, 0 /*MAPVK_VK_TO_VSC*/);
         in.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP);
-        if (key == IK_Left || key == IK_Up || key == IK_Right || key == IK_Down) in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+        // the keys that share a scan code with the number pad's (or the right Ctrl with the left): the extended ones
+        if ((key >= 0x21 && key <= 0x28) || key == 0x2D || key == 0x2E || key == 0x6F || key == 0x90 || key == 0xA3)
+            in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
     }
     QueueInput(in);
 }
@@ -1343,6 +1351,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     if (!g_cfg.motionControls || !VR_Ready()) return;
     ServiceTaps();
     if (!GameHasFocus()) ReleaseAll();
+    if (Bindings_Update()) ReleaseAll();             // (a key RCVR presses moved with the game's own bindings: none left held)
 
     bool left = g_cfg.leftHanded;
     {
@@ -1559,18 +1568,18 @@ void Motion_PumpInput(void* engine, void* viewport)
     static bool lclickUsed = false;
     if (eLClick.pressed) lclickUsed = false;
     bool orderMode = eLClick.down || downed;
-    int order = 0;
+    int order = -1;                                          // (the game's F1-F4 out of the box: g_keyOrder, bindings.cpp)
     if (orderMode) {
-        if (eRUp.pressed    || (downed && eLUp.pressed))    order = 0x70;   // F1 Search & Destroy
-        if (eRLeft.pressed  || (downed && eLLeft.pressed))  order = 0x71;   // F2 Form Up
-        if (eRRight.pressed || (downed && eLRight.pressed)) order = 0x72;   // F3 Secure Position
-        if (eRDown.pressed  || (downed && eLDown.pressed))  order = 0x73;   // F4 Recall
+        if (eRUp.pressed    || (downed && eLUp.pressed))    order = 0;      // F1 Search & Destroy
+        if (eRLeft.pressed  || (downed && eLLeft.pressed))  order = 1;      // F2 Form Up
+        if (eRRight.pressed || (downed && eLRight.pressed)) order = 2;      // F3 Secure Position
+        if (eRDown.pressed  || (downed && eLDown.pressed))  order = 3;      // F4 Recall
     }
-    if (order) {
-        TapKey(order); lclickUsed = true;
+    if (order >= 0) {
+        TapKey(g_keyOrder[order]); lclickUsed = true;
         static int ol = 0;
         static const char* nm[4] = { "Search & Destroy", "Form Up", "Secure Position", "Recall" };
-        if (ol++ < 12) Log("Squad order: %s%s", nm[order - 0x70], downed ? " (while down)" : "");
+        if (ol++ < 12) Log("Squad order: %s%s", nm[order], downed ? " (while down)" : "");
     }
     bool& crouch = g_crouchToggle;
     if (eLClick.released && !lclickUsed) crouch = !crouch;  // left stick click (tap): crouch toggle
@@ -1620,8 +1629,8 @@ void Motion_PumpInput(void* engine, void* viewport)
             if (eRUp.pressed)   Scope_ZoomStep(+1);
             if (eRDown.pressed) Scope_ZoomStep(-1);
         } else if (g_cfg.stickWeaponSwitch) {                // right stick up/down: next / previous weapon (unless turned off)
-            if (eRUp.pressed)   TapKey(IK_WheelUp);
-            if (eRDown.pressed) TapKey(IK_WheelDown);
+            if (eRUp.pressed)   TapKey(g_keyNextWeapon);         // (the mouse wheel out of the box)
+            if (eRDown.pressed) TapKey(g_keyPrevWeapon);
         }
     }
 
@@ -1642,7 +1651,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     // ---- movement: left stick, relative to where you look (or the left hand), in the aim frame
     float mag = sqrtf(lx * lx + ly * ly);
     g_moveOn = false;
-    if (mag < 0.15f) { g_moveX = g_moveY = 0; HoldKey(IK_Shift, false); }
+    if (mag < 0.15f) { g_moveX = g_moveY = 0; HoldKey(g_keyWalk, false); }
     else {
         float m = (mag - 0.15f) / 0.85f; if (m > 1) m = 1;
         float stickAng = atan2f(lx, ly);                     // 0 = forward, + = right
@@ -1661,7 +1670,7 @@ void Motion_PumpInput(void* engine, void* viewport)
         g_moveY = cosf(rel) * m; g_moveX = sinf(rel) * m;
         g_moveOn = true; g_moveRoomYaw = refYaw + stickAng; g_moveWorldYaw = g_moveRoomYaw + g_bodyYaw;   // (the full body's legs)
         g_moveStick = headOk ? atan2f(sinf(refYaw + stickAng - headYaw), cosf(refYaw + stickAng - headYaw)) : stickAng;
-        HoldKey(IK_Shift, m < 0.5f);                         // gentle push: walk
+        HoldKey(g_keyWalk, m < 0.5f);                        // gentle push: walk (Shift out of the box)
     }
     if (g_offBaseY < 0) {                                     // no analog axes: digital WASD
         HoldKey('W', g_moveY >  0.38f); HoldKey('S', g_moveY < -0.38f);

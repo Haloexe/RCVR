@@ -163,6 +163,32 @@ static bool  g_projSeenThisFrame = false;
 
 static float Trim() { return g_cfg.exactProjection && g_cfg.stereoMode != 0 ? 1.0f : g_cfg.viewTrim; }
 
+// ---- automatic FOV
+static float g_reqT = 0.0f, g_reqTv = 0.0f;   // headset needs (max over both eyes)
+static float g_baseFov = 0.0f;                 // the game's normal (unzoomed) FOV, first seen
+static float g_curFov  = 0.0f;                 // latest detected horizontal FOV
+static float g_appliedFov = 0.0f;              // last FOV RCVR set on the game
+
+static float TargetFov()
+{
+    if (g_cfg.forceFov > 1.0f) return g_cfg.forceFov;
+    if (g_cfg.forceFov == 0.0f || g_reqT <= 0.0f) return 0.0f;
+    // Cover the headset both horizontally and vertically at the current window aspect.
+    float aspect = (g_texW && g_texH) ? (float)g_texW / (float)g_texH : 4.0f / 3.0f;
+    float T = fmaxf(g_reqT, g_reqTv * aspect) * 1.02f / Trim();
+    float fov = 2.0f * atanf(T) * 180.0f / kPi;
+    return fminf(fov, 150.0f);
+}
+
+// The tangent of the game's normal (unzoomed) view: the FOV RCVR gives it, else the game's own default. 0: not known.
+static float NormalT()
+{
+    float f = TargetFov();
+    if (f <= 1.0f) f = g_baseFov;
+    return f > 1.0f ? tanf(f * 0.5f * kPi / 180.0f) : 0.0f;
+}
+static bool g_zoomShown = false;               // the game's view is zoomed in: shown magnified (logged when it starts)
+
 static void ComputeBounds(bool verbose = true)
 {
     // The game renders a symmetric frustum. Each headset eye wants an asymmetric
@@ -173,6 +199,17 @@ static void ComputeBounds(bool verbose = true)
         Tv = T * (g_texW ? (float)g_texH / (float)g_texW : 0.75f);
     } else if (g_gameT > 0.0f) {
         T = g_gameT; Tv = g_gameTv;
+        // Zoomed in (the DC-17m's zoom, a scripted close-up): narrower than the game's normal view. Shown at its true
+        // size it would only fill the middle of each eye, the rest being whatever the headset's software makes of the
+        // picture's outside - its edges smeared, or (through Virtual Desktop) the picture repeated around it. So it's
+        // shown magnified, filling the eye as the normal view does - as the game itself shows a zoom.
+        const float nT = NormalT();
+        const bool zoomed = nT > 0.0f && T < nT * 0.97f;
+        if (zoomed) { const float k = nT / T; T *= k; Tv *= k; }
+        if (zoomed != g_zoomShown) {
+            g_zoomShown = zoomed;
+            if (zoomed) Log("Zoomed in: the game's %.0f degree view shown magnified, filling the view", 2.0f * atanf(g_gameT) * 180.0f / kPi);
+        }
     } else {
         T = tanf(45.0f * kPi / 180.0f);   // until a projection is seen: assume 90 degrees
         Tv = T * (g_texW ? (float)g_texH / (float)g_texW : 0.75f);
@@ -200,23 +237,7 @@ static void ComputeBounds(bool verbose = true)
             2.0f * atanf(T) * 180.0f / kPi, 2.0f * atanf(Tv) * 180.0f / kPi);
 }
 
-// ---- automatic FOV
-static float g_reqT = 0.0f, g_reqTv = 0.0f;   // headset needs (max over both eyes)
-static float g_baseFov = 0.0f;                 // the game's normal (unzoomed) FOV, first seen
-static float g_curFov  = 0.0f;                 // latest detected horizontal FOV
-static float g_appliedFov = 0.0f;              // last FOV RCVR set on the game
-
-static float TargetFov()
-{
-    if (g_cfg.forceFov > 1.0f) return g_cfg.forceFov;
-    if (g_cfg.forceFov == 0.0f || g_reqT <= 0.0f) return 0.0f;
-    // Cover the headset both horizontally and vertically at the current window aspect.
-    float aspect = (g_texW && g_texH) ? (float)g_texW / (float)g_texH : 4.0f / 3.0f;
-    float T = fmaxf(g_reqT, g_reqTv * aspect) * 1.02f / Trim();
-    float fov = 2.0f * atanf(T) * 180.0f / kPi;
-    return fminf(fov, 150.0f);
-}
-
+// ---- automatic FOV (more below)
 static int   g_fovTries = 0;
 static float g_fovTriesAt = -1.0f;
 

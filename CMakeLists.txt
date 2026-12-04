@@ -26,7 +26,7 @@ set(D8TO9_SOURCES
 # Route d3d8to9's Direct3DCreate9 call into RCVR, which loads the real d3d9 and hooks the device.
 set_source_files_properties(${D8TO9_SOURCES} PROPERTIES COMPILE_DEFINITIONS "D3D8TO9NOLOG;Direct3DCreate9=RCVR_Direct3DCreate9")
 
-add_library(d3d8 SHARED src/main.cpp src/ue2.cpp src/vr.cpp src/motion.cpp src/hands.cpp src/vspatch.cpp src/menu.cpp src/laser.cpp src/scope.cpp src/audio.cpp src/nightvision.cpp src/gametex.cpp src/art.cpp ${D8TO9_SOURCES} d3d8.def)
+add_library(d3d8 SHARED src/main.cpp src/ue2.cpp src/vr.cpp src/motion.cpp src/hands.cpp src/vspatch.cpp src/menu.cpp src/laser.cpp src/scope.cpp src/audio.cpp src/nightvision.cpp src/gametex.cpp src/art.cpp src/bindings.cpp ${D8TO9_SOURCES} d3d8.def)
 set_target_properties(d3d8 PROPERTIES PREFIX "" OUTPUT_NAME "d3d8")
 target_include_directories(d3d8 PRIVATE src ${D8TO9} ${OPENVR}/headers)
 target_link_libraries(d3d8 PRIVATE minhook ${OPENVR}/lib/win32/openvr_api.lib d3d11 dxgi gdi32 winmm)

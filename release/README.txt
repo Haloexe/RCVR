@@ -104,6 +104,10 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
   Punch or slash with your free hand: the wrist knife.
   Swing the gun hard:   a gun bash.
 
+  The buttons press the game's own keys. If you changed a key in the game's
+  Controls menu (put zoom on the right mouse button, say), the button follows
+  your binding: the left trigger still throws a grenade.
+
   Keyboard: F6 recenter, F10 virtual screen (auto / always / never),
   F11 stereo mode, Scroll Lock head tracking on/off, numpad + RCVR menu,
   - (main keyboard) weapon spawner, F12 move the gun in your hand.

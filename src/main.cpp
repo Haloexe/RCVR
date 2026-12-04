@@ -140,6 +140,7 @@ void LoadConfig(const char* ini)
     c.commandoGloves     = IniBool (ini, "CommandoGloves",     c.commandoGloves);
     c.hideFrameFx        = IniBool (ini, "HideFrameFx",        c.hideFrameFx);
     c.screenTint         = IniBool (ini, "ScreenTint",         c.screenTint);
+    c.gameVisor          = IniBool (ini, "GameVisor",          c.gameVisor);
     c.nightVision        = IniBool (ini, "NightVision",        c.nightVision);
     c.nightVisionVisor   = IniBool (ini, "NightVisionVisor",   c.nightVisionVisor);
     c.nightVisionGrain   = IniFloat(ini, "NightVisionGrain",   c.nightVisionGrain);
