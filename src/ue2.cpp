@@ -301,6 +301,7 @@ void UE2_ShotWatch(void* pawn)
 // trails, glows, debris and the far-off copies (..._Dist, ...Distant) aren't. Size from the name: small 1, 2, large 3.
 void Motion_Explosion(const FVector& at, int size);
 static bool IsEmitter(void* obj);                                  // (below: its class is Engine.Emitter's or a subclass)
+static bool IsShotProjectile(void* obj);                           // (below: an Engine.Projectile, not an explosive one)
 static void ExplosionWatch(UObjectPtr self)
 {
     static void* cls[160]; static signed char kind[160]; static int n = 0; static unsigned gen = 0;
@@ -347,8 +348,9 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
     }
     if (g_shotPawn && func && self && *(int*)((uint8_t*)func + 0x20) == g_nmPreBegin &&
         !IsBadReadPtr((uint8_t*)self + g_offInstig, 4) && *(void**)((uint8_t*)self + g_offInstig) == g_shotPawn) {
-        char cn[96] = "";                                          // (a gun's shot - not a grenade or mine you throw)
-        if (UE2_ClassName(self, cn, sizeof(cn)) && strstr(cn, "Proj") && !strstr(cn, "Grenade") && !strstr(cn, "FlashBang") && !strstr(cn, "Mine"))
+        char cn[96] = "";                                          // (a gun's shot - not its effect, nor a grenade or mine)
+        if (IsShotProjectile(self) && UE2_ClassName(self, cn, sizeof(cn)) && !strstr(cn, "Grenade") && !strstr(cn, "FlashBang") &&
+            !strstr(cn, "Mine") && !strstr(cn, "Detonator"))
             Motion_ShotSpawned(self, cn);
     }
     if (g_capOn && func && !g_capObj && self) {
@@ -3880,6 +3882,19 @@ static bool IsA(void* obj, void* cls)                  // (obj a live object: it
     return false;
 }
 // An Emitter (Engine.Emitter or one of its subclasses): the game's explosion effects are (ExplosionWatch).
+// A gun's shot: an Engine.Projectile, but not one of CTGame's explosive ones (grenades, mines, the DC-17m's anti-armour
+// charge). Before v152 any actor your pawn spawned with "Proj" in its class's name counted - the DC-17m's bolt effect,
+// DC_17_Bolt_Proj (an Emitter), among them.
+static bool IsShotProjectile(void* obj)
+{
+    static UObjectPtr pj = nullptr, ex = nullptr; static bool exLooked = false;
+    if (!obj || !LooksLikeUObject(obj)) return false;
+    if (!pj) pj = FindClassObj("Projectile");
+    if (!pj || !IsClassObj(pj)) { pj = nullptr; return false; }
+    if (!exLooked) { exLooked = true; ex = FindClassObj("CTProjExplosive"); if (ex && !IsClassObj(ex)) ex = nullptr; }
+    if (g_offSuper == -2) { UE2_LearnClassClass(obj); LearnSuper(*(void**)((uint8_t*)obj + 0x24)); }
+    return g_offSuper >= 0 && IsA(obj, pj) && !(ex && IsA(obj, ex));
+}
 static bool IsEmitter(void* obj)
 {
     static UObjectPtr em = nullptr;
