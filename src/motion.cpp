@@ -2657,7 +2657,8 @@ static void PlayerTickPost(void* pc)
     FRotator aim;
     bool turret = Turret_Active();
     if (!ScriptedNow(pc) && !turret && AimRotation(aim)) *(FRotator*)((uint8_t*)pc + offRot) = aim;
-    UE2_ShotWatch(!turret && g_shotLogs < kShotLogs ? g_viewActor : nullptr);   // (your first shots: where they start)
+    UE2_ShotWatch(!turret && (g_shotLogs < kShotLogs || g_cfg.boltHideMs > 0.0f) ? g_viewActor : nullptr);   // (your shots: hidden
+                                                       //  for their first moment, the first ones logged)
     ShotLookFollow();
     BodySteer(pc);
     Turret_AfterGameTick();
@@ -3187,12 +3188,102 @@ static void ShotLookFollow()
             ok(oDir, 1) ? (int)e[oDir] : -1, lo ? lo[0] : 0.0f, lo ? lo[1] : 0.0f, lo ? lo[2] : 0.0f, ok(oMax, 4) ? *(int*)(e + oMax) : -1, extra);
     }
 }
+// ---- your bolts out of the barrel. The game draws a bolt as a long streak trailing behind it, and the frame it was fired
+// that streak reached back past your gun: the shot looked as if it came from behind your hand. (In the flat game the shot
+// starts at your eye, so its tail is behind the camera.) Each of your own shots - the projectile and the effect it
+// carries (Projectile.ParticleFX) - is kept hidden for its first BoltHideMs: in a player's 30 fps video of v149 a pistol
+// bolt's tail was at the muzzle a frame (33 ms) after the frame it showed in, so 45 ms puts the streak out of the barrel.
+// Only what's drawn: the shot flies and hits as it did. Hidden before each frame is drawn (ue2.cpp hkDraw).
+struct HiddenBolt { void* proj; void* fx; double t0; V3 at; bool projHid, projWas, fxHid, fxWas; int frames; char cls[48]; };
+static HiddenBolt g_bolts[24];
+static int g_nBolts = 0;
+static unsigned g_boltsGen = 0;
+static int g_offHidden = -2, g_offPFX = -2;
+static uint32_t g_maskHidden = 0;
+static int g_boltLogs = 0;
+static bool BoltOffsets()
+{
+    if (g_offHidden == -2) {
+        int o; uint32_t m;
+        if (UE2_BoolProp("Actor", "bHidden", o, m)) { g_offHidden = o; g_maskHidden = m; } else g_offHidden = -1;
+        g_offPFX = OffIn("Projectile", "ParticleFX");
+        Log("Bolts: your shots kept hidden for their first %.0f ms (BoltHideMs) - Actor.bHidden %s, Projectile.ParticleFX %s",
+            g_cfg.boltHideMs, g_offHidden >= 0 ? "found" : "NOT found (they can't be hidden)", g_offPFX >= 0 ? "found" : "not found (only the shot itself is hidden)");
+    }
+    return g_offHidden >= 0;
+}
+static bool HiddenBit(void* a, bool hide)          // sets it; returns what it was
+{
+    uint32_t* p = (uint32_t*)((uint8_t*)a + g_offHidden);
+    if (IsBadReadPtr(p, 4)) return false;
+    const bool was = (*p & g_maskHidden) != 0;
+    if (hide) *p |= g_maskHidden; else *p &= ~g_maskHidden;
+    return was;
+}
+static void BoltTrack(void* proj, const char* cls)
+{
+    if (!(g_cfg.boltHideMs > 0.0f) || !Motion_Active() || !BoltOffsets()) return;
+    if (g_boltsGen != UE2_ObjectsGen()) { g_boltsGen = UE2_ObjectsGen(); g_nBolts = 0; }
+    if (g_nBolts >= (int)(sizeof(g_bolts) / sizeof(g_bolts[0]))) return;
+    for (int i = 0; i < g_nBolts; ++i) if (g_bolts[i].proj == proj) return;
+    int offLoc, offRot;
+    HiddenBolt& b = g_bolts[g_nBolts++];
+    memset(&b, 0, sizeof(b));
+    b.proj = proj; b.t0 = NowSec();
+    snprintf(b.cls, sizeof(b.cls), "%s", cls);
+    if (UE2_ActorOffsets(offLoc, offRot) && !IsBadReadPtr((uint8_t*)proj + offLoc, 12)) {
+        const FVector& L = *(const FVector*)((uint8_t*)proj + offLoc); b.at = v3(L.X, L.Y, L.Z);
+    }
+}
+void Motion_BoltsBeforeDraw()
+{
+    if (!g_nBolts) return;
+    if (g_boltsGen != UE2_ObjectsGen()) { g_boltsGen = UE2_ObjectsGen(); g_nBolts = 0; return; }   // (a level gone, its actors with it)
+    const double now = NowSec(), hideS = g_cfg.boltHideMs * 0.001;
+    int offLoc, offRot; const bool locs = UE2_ActorOffsets(offLoc, offRot);
+    int keep = 0;
+    for (int i = 0; i < g_nBolts; ++i) {
+        HiddenBolt b = g_bolts[i];
+        char pc[64] = "";                               // (still that shot - not another object in its place)
+        const bool alive = UE2_IsLive(b.proj) && UE2_ClassName(b.proj, pc, sizeof(pc)) && strcmp(pc, b.cls) == 0;
+        void* fx = nullptr;
+        if (alive && g_offPFX >= 0 && !IsBadReadPtr((uint8_t*)b.proj + g_offPFX, 4)) fx = *(void**)((uint8_t*)b.proj + g_offPFX);
+        if (fx && !UE2_IsLive(fx)) fx = nullptr;
+        if (fx != b.fx) {                               // its effect came (or changed): the one before put back as it was
+            if (b.fx && b.fxHid && UE2_IsLive(b.fx)) HiddenBit(b.fx, b.fxWas);
+            b.fx = fx; b.fxHid = false;
+        }
+        if (!alive || !(hideS > 0.0) || now - b.t0 >= hideS) {     // its time is up (or it's gone): drawn again
+            if (alive && b.projHid) HiddenBit(b.proj, b.projWas);
+            if (b.fx && b.fxHid && UE2_IsLive(b.fx)) HiddenBit(b.fx, b.fxWas);
+            if (g_boltLogs < 6) {
+                ++g_boltLogs;
+                float out = -1.0f;
+                if (alive && locs && !IsBadReadPtr((uint8_t*)b.proj + offLoc, 12)) {
+                    const FVector& L = *(const FVector*)((uint8_t*)b.proj + offLoc); out = len(sub(v3(L.X, L.Y, L.Z), b.at));
+                }
+                if (alive) Log("Bolts: '%s' hidden for its first %.0f ms (%d frames drawn without it%s) - %.0f units out of the muzzle when it showed",
+                               b.cls, (now - b.t0) * 1000.0, b.frames, b.fxHid ? ", its effect too" : b.fx ? "" : ", no effect of its own", out);
+                else Log("Bolts: '%s' was gone %.0f ms after it was fired, still hidden (%d frames) - it hit something right in front of the gun",
+                         b.cls, (now - b.t0) * 1000.0, b.frames);
+            }
+            continue;
+        }
+        if (!b.projHid) { b.projWas = HiddenBit(b.proj, true); b.projHid = true; }
+        if (b.fx && !b.fxHid) { b.fxWas = HiddenBit(b.fx, true); b.fxHid = true; }
+        ++b.frames;
+        g_bolts[keep++] = b;
+    }
+    g_nBolts = keep;
+}
 // A projectile your pawn just fired (ue2.cpp: its PreBeginPlay): where it starts against the muzzle of the gun you see
 // (DrawnMuzzle - where RCVR has the shots leave), and which way it flies against that gun's barrel as it's drawn. The
 // first three of each gun's, twelve in all. A shot that starts behind the muzzle, or flies off the barrel, shows here.
 void Motion_ShotSpawned(void* proj, const char* cls)
 {
-    if (g_shotLogs >= kShotLogs || !proj || !cls) return;
+    if (!proj || !cls) return;
+    BoltTrack(proj, cls);                                // (kept hidden for its first BoltHideMs)
+    if (g_shotLogs >= kShotLogs) return;
     static char seen[8][64]; static int seenN[8]; static int nSeen = 0;
     int k = -1;
     for (int i = 0; i < nSeen; ++i) if (!strcmp(seen[i], cls)) { k = i; break; }

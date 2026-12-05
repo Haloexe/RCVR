@@ -236,6 +236,8 @@ static Item g_items[] = {
       "Closes the menu. Sticks move and turn the gun in your hand - your aim turns with it. F12 or this menu item again saves." },
     { IT_BOOL,   "Aim follows the gun's angle", "AimFollowsGun", 0, &g_cfg.aimFollowsGun, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "On: a gun you've turned in your hand with 'Calibrate held gun' shoots where its barrel points - shots, crosshair and scope. Off: they follow the controller, however the gun is turned (as before v150)." },
+    { IT_FLOAT,  "Hide a bolt's first",    "BoltHideMs", &g_cfg.boltHideMs, 0, 0, 5, 0, 150, "%.0f ms", 1, 0, 0, 0, 0,
+      "Your bolts trail a long streak, which showed behind your gun the moment you fired. Each stays hidden this long after it leaves the muzzle, so the streak comes out of the barrel. Raise it if a streak still shows behind the gun; 0 = off." },
 
     { IT_ACTION, "Reset held gun to defaults", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, Motion_ResetHeldWeapon,
       "Forgets the saved position/rotation/size of the gun in your hand." },

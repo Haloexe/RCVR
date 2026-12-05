@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v150"
+#define RCVR_VERSION "v151"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -59,6 +59,7 @@ struct Config {
     bool  twoHanded          = true;   // hold left grip near the gun to brace it with both hands
     float aimPitch           = 0.0f;   // extra barrel pitch (degrees) on top of the controller's aim pose
     bool  aimFollowsGun      = true;   // the aim turns with the gun's own calibration (F12): shots go down the barrel you see
+    float boltHideMs         = 45.0f;  // your shots kept hidden this long after leaving the muzzle (their streak trails them); 0 = off
     float aimConvergence     = 1000.f; // Unreal units: shots from the eye cross the barrel line at this distance (fallback)
     float muzzleForward      = 30.0f;  // Unreal units from the hand to the muzzle along the barrel
     bool  snapTurn           = true;   // right stick: snap turn (else smooth)

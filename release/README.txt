@@ -218,6 +218,10 @@ name in it - look a log over before posting it publicly.
   to save it for that gun. Since v150 your aim turns with it: the gun shoots
   where its barrel points ("Aim follows the gun's angle" in the same part of
   the menu).
+- A bolt's streak shows behind your gun as you fire: raise "Hide a bolt's
+  first" (RCVR menu, WEAPONS). Since v151 each of your shots stays hidden
+  for its first 45 ms, so its streak comes out of the barrel; lower it if
+  bolts appear too far in front of the gun.
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.

@@ -480,6 +480,7 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
     }
 }
 
+void Motion_BoltsBeforeDraw();
 // Render the frame twice - once per eye - so both eyes show the same moment.
 static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize);
 static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize)
@@ -492,6 +493,7 @@ static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, v
     VR_FrameTime(FT_SYNC, t0 - ts);
     g_drawViewport = viewport;
     Motion_PumpInput(self, viewport);                 // controllers -> game input, once per frame
+    Motion_BoltsBeforeDraw();                         // your newest shots: kept hidden until their streak is out of the barrel
     double t1 = VR_NowMs();
     VR_FrameTime(FT_PUMP, t1 - t0);
     DrawFrame(self, edx, viewport, blit, hitData, hitSize);
