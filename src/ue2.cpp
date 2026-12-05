@@ -287,6 +287,7 @@ unsigned UE2_TurretShots() { return g_tuShots; }
 // Your own shots: each projectile your pawn fires (its PreBeginPlay, with your pawn as its Instigator) - the first few are
 // logged against the muzzle of the gun you see (motion.cpp Motion_ShotSpawned). Off the rest of the time.
 void Motion_ShotSpawned(void* proj, const char* cls);
+void Motion_EffectSpawned(void* actor);
 static void* volatile g_shotPawn = nullptr;
 void UE2_ShotWatch(void* pawn)
 {
@@ -349,9 +350,11 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
     if (g_shotPawn && func && self && *(int*)((uint8_t*)func + 0x20) == g_nmPreBegin &&
         !IsBadReadPtr((uint8_t*)self + g_offInstig, 4) && *(void**)((uint8_t*)self + g_offInstig) == g_shotPawn) {
         char cn[96] = "";                                          // (a gun's shot - not its effect, nor a grenade or mine)
-        if (IsShotProjectile(self) && UE2_ClassName(self, cn, sizeof(cn)) && !strstr(cn, "Grenade") && !strstr(cn, "FlashBang") &&
-            !strstr(cn, "Mine") && !strstr(cn, "Detonator"))
-            Motion_ShotSpawned(self, cn);
+        if (IsShotProjectile(self)) {
+            if (UE2_ClassName(self, cn, sizeof(cn)) && !strstr(cn, "Grenade") && !strstr(cn, "FlashBang") && !strstr(cn, "Mine") &&
+                !strstr(cn, "Detonator"))
+                Motion_ShotSpawned(self, cn);
+        } else Motion_EffectSpawned(self);                         // (your gun's muzzle flash: at the gun in your hand)
     }
     if (g_capOn && func && !g_capObj && self) {
         int n = *(int*)((uint8_t*)func + 0x20);                   // UObject::Name
@@ -483,6 +486,7 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
 }
 
 void Motion_BoltsBeforeDraw();
+void Motion_FlashesPlace();
 // Render the frame twice - once per eye - so both eyes show the same moment.
 static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize);
 static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize)
@@ -499,12 +503,14 @@ static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, v
     double t1 = VR_NowMs();
     VR_FrameTime(FT_PUMP, t1 - t0);
     DrawFrame(self, edx, viewport, blit, hitData, hitSize);
+    Motion_FlashesPlace();                            // (the game put your gun's flash back on its bone as it drew: back at
+                                                      //  the muzzle, so what it makes in the next tick is made there)
     VR_FrameTime(FT_DRAW, VR_NowMs() - t1);
 }
 static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize)
 {
     if (!VR_WantDual()) {
-        NightVision_EyeBegin();
+        NightVision_EyeBegin(); Motion_FlashesPlace();
         oDraw(self, edx, viewport, blit, hitData, hitSize);
         return;
     }
@@ -518,7 +524,7 @@ static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hit
                 float saved = *ang, savedCull = g_cullFov;
                 *ang = fov;
                 g_cullFov = fov;                         // zoomed: things show from further away, as in the game's zoom
-                NightVision_EyeBegin();
+                NightVision_EyeBegin(); Motion_FlashesPlace();
                 oDraw(self, edx, viewport, blit, hitData, hitSize);
                 *ang = saved;
                 g_cullFov = savedCull;
@@ -528,7 +534,7 @@ static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hit
     }
     for (int eye = 0; eye < 2; ++eye) {
         VR_DualSetEye(eye);
-        NightVision_EyeBegin();
+        NightVision_EyeBegin(); Motion_FlashesPlace();
         oDraw(self, edx, viewport, blit, hitData, hitSize);
         VR_DualAfterDraw(eye);
     }

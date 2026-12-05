@@ -273,6 +273,7 @@ void Motion_SwallowButtons() { g_swallowBtns = true; }
 // weapon / fire origin
 static void* g_weaponActor = nullptr;
 static DWORD g_weaponSeenMs = 0;
+static void* g_tpActor = nullptr;                     // its third-person model (Inventory.ThirdPersonActor), as last drawn
 static int   g_offFireOffset = -2;      // Weapon.FPFireOffset (-2 = not looked up yet)
 static int   g_offReticle = -1;         // Weapon.Reticle (game crosshair texture)
 static int   g_offTargetType = -1;      // PlayerController.TargetType
@@ -2657,8 +2658,8 @@ static void PlayerTickPost(void* pc)
     FRotator aim;
     bool turret = Turret_Active();
     if (!ScriptedNow(pc) && !turret && AimRotation(aim)) *(FRotator*)((uint8_t*)pc + offRot) = aim;
-    UE2_ShotWatch(!turret && (g_shotLogs < kShotLogs || g_cfg.boltHide > 0.0f) ? g_viewActor : nullptr);   // (your shots: hidden
-                                                       //  for their first moment, the first ones logged)
+    UE2_ShotWatch(!turret ? g_viewActor : nullptr);   // (your shots: kept hidden until out of the barrel, the first ones
+                                                       //  logged; your gun's muzzle flash: put at its muzzle as it's spawned)
     ShotLookFollow();
     BodySteer(pc);
     Turret_AfterGameTick();
@@ -3335,6 +3336,99 @@ void Motion_BoltsBeforeDraw()
     }
     g_nBolts = keep;
 }
+// ---- the game's muzzle flash, at the gun in your hand. The first-person gun carries its flash (Weapon.MuzzleClass,
+// spawned as Weapon.MuzzleFlash on its MuzzleBone): an effect in the world, where the flat game's gun is - in front of
+// your eyes and below. RCVR draws the gun in your hand instead, so the flash showed away from its barrel (v152 and
+// before). Now, before each eye is drawn (ue2.cpp DrawFrame: the game puts it back on its bone as it draws its gun),
+// once more after the frame (so what it makes in the next tick starts there) and as one is spawned, it's put at the
+// muzzle of the gun you see, facing down its barrel. The third-person gun's own (WeaponAttachment.MuzzleFlash) too.
+static int g_offWMuzFX = -2, g_offWMuzCls = -1, g_offAMuzFX = -1, g_offAMuzCls = -1, g_offWBreech = -1, g_offCoordSys = -1;
+static int g_flashLogs = 0;
+static void FlashOffsets()
+{
+    if (g_offWMuzFX != -2) return;
+    g_offWMuzFX = OffIn("Weapon", "MuzzleFlash"); g_offWMuzCls = OffIn("Weapon", "MuzzleClass");
+    g_offAMuzFX = OffIn("WeaponAttachment", "MuzzleFlash"); g_offAMuzCls = OffIn("WeaponAttachment", "MuzzleClass");
+    g_offWBreech = OffIn("Weapon", "BreechEffect"); g_offCoordSys = OffIn("ParticleEmitter", "CoordinateSystem");
+    Log("Muzzle flash: Weapon.MuzzleFlash %s, MuzzleClass %s; WeaponAttachment.MuzzleFlash %s - put at the muzzle of the gun in your hand",
+        g_offWMuzFX >= 0 ? "found" : "NOT found", g_offWMuzCls >= 0 ? "found" : "not found", g_offAMuzFX >= 0 ? "found" : "not found");
+}
+static bool FlashesWanted()
+{
+    return Motion_Active() && !VR_InScreenMode() && !Turret_Active() && !g_scriptedNow && Holster_GunOut() && g_weaponActor &&
+           GetTickCount() - g_weaponSeenMs < 300;
+}
+static bool FlashPose(V3& at, FRotator& rot)          // the muzzle of the gun in your hand, and down its barrel
+{
+    WeaponCfg* w = DrawnCfg();
+    V3 F, R, U;
+    if (!w || !GunFrameAxes(w, 1, true, F, R, U)) return false;
+    const V3 Fw = ToWorldDir(F), Uw = ToWorldDir(U);
+    if (!DrawnMuzzle(1, at)) at = add(ToWorldPos(g_hand[1].grip.pos), mul(Fw, MuzzleFwd()));
+    rot = RotFromAxes(Fw, Uw);
+    return true;
+}
+static void PutFlash(void* fx, const V3& at, const FRotator& rot, int offLoc, int offRot, const char* whose)
+{
+    if (!fx || !UE2_IsLive(fx) || IsBadReadPtr((uint8_t*)fx + offLoc, 12) || IsBadReadPtr((uint8_t*)fx + offRot, 12)) return;
+    FVector& L = *(FVector*)((uint8_t*)fx + offLoc);
+    if (g_flashLogs < 6) {                               // (each flash's first time: what it is, how far off it was)
+        static void* seen[6]; bool known = false;
+        for (int i = 0; i < g_flashLogs; ++i) known = known || seen[i] == fx;
+        if (!known) {
+            seen[g_flashLogs++] = fx;
+            char fc[96] = "?"; UE2_ClassName(fx, fc, sizeof(fc));
+            char cs[64] = "";                            // (its emitters' coordinate system: 1 = moves with it)
+            if (g_offCoordSys >= 0) {
+                static int oEm = -2; if (oEm == -2) oEm = OffIn("Emitter", "Emitters");
+                if (oEm >= 0 && !IsBadReadPtr((uint8_t*)fx + oEm, 8)) {
+                    void** data = *(void***)((uint8_t*)fx + oEm); int n = *(int*)((uint8_t*)fx + oEm + 4);
+                    if (data && n > 0 && n <= 16 && !IsBadReadPtr(data, n * 4)) {
+                        size_t l = 0; l += snprintf(cs + l, sizeof(cs) - l, ", its emitters' coordinates");
+                        for (int i = 0; i < n && i < 6 && l < sizeof(cs) - 4; ++i) {
+                            uint8_t* e = (uint8_t*)data[i];
+                            if (e && UE2_IsLive(e) && !IsBadReadPtr(e + g_offCoordSys, 1)) l += snprintf(cs + l, sizeof(cs) - l, " %d", (int)e[g_offCoordSys]);
+                        }
+                    }
+                }
+            }
+            Log("Muzzle flash: '%s' (%s) put at the muzzle of the gun in your hand - it was %.0f units from it%s",
+                fc, whose, len(sub(v3(L.X, L.Y, L.Z), at)), cs);
+        }
+    }
+    L.X = at.x; L.Y = at.y; L.Z = at.z;
+    *(FRotator*)((uint8_t*)fx + offRot) = rot;
+}
+void Motion_FlashesPlace()                             // before each eye is drawn, and after the frame (ue2.cpp)
+{
+    if (!FlashesWanted()) return;
+    FlashOffsets();
+    int offLoc, offRot;
+    if (!UE2_ActorOffsets(offLoc, offRot)) return;
+    V3 at; FRotator rot;
+    if (!FlashPose(at, rot)) return;
+    if (g_offWMuzFX >= 0 && !IsBadReadPtr((uint8_t*)g_weaponActor + g_offWMuzFX, 4))
+        PutFlash(*(void**)((uint8_t*)g_weaponActor + g_offWMuzFX), at, rot, offLoc, offRot, "the first-person gun's");
+    void* tp = g_tpActor;
+    if (tp && g_offAMuzFX >= 0 && UE2_IsLive(tp) && !IsBadReadPtr((uint8_t*)tp + g_offAMuzFX, 4))
+        PutFlash(*(void**)((uint8_t*)tp + g_offAMuzFX), at, rot, offLoc, offRot, "the third-person gun's");
+}
+// An actor your pawn just spawned that isn't a shot (ue2.cpp: its PreBeginPlay): your gun's muzzle flash starts at the
+// muzzle of the gun in your hand, so what it makes first is made there.
+void Motion_EffectSpawned(void* a)
+{
+    if (!a || !FlashesWanted()) return;
+    FlashOffsets();
+    if (IsBadReadPtr((uint8_t*)a + 0x24, 4)) return;
+    void* cls = *(void**)((uint8_t*)a + 0x24);
+    void* mc = g_offWMuzCls >= 0 && !IsBadReadPtr((uint8_t*)g_weaponActor + g_offWMuzCls, 4) ? *(void**)((uint8_t*)g_weaponActor + g_offWMuzCls) : nullptr;
+    void* tp = g_tpActor;
+    void* ac = tp && g_offAMuzCls >= 0 && UE2_IsLive(tp) && !IsBadReadPtr((uint8_t*)tp + g_offAMuzCls, 4) ? *(void**)((uint8_t*)tp + g_offAMuzCls) : nullptr;
+    if (!cls || (cls != mc && cls != ac)) return;
+    int offLoc, offRot;
+    V3 at; FRotator rot;
+    if (UE2_ActorOffsets(offLoc, offRot) && FlashPose(at, rot)) PutFlash(a, at, rot, offLoc, offRot, "as it was spawned");
+}
 // A projectile your pawn just fired (ue2.cpp: its PreBeginPlay): where it starts against the muzzle of the gun you see
 // (DrawnMuzzle - where RCVR has the shots leave), and which way it flies against that gun's barrel as it's drawn. The
 // first three of each gun's, twelve in all. A shot that starts behind the muzzle, or flies off the barrel, shows here.
@@ -3594,6 +3688,7 @@ bool Motion_WeaponDraw(void* fpWeapon, const char* cls, void** drawActor, FVecto
             }
         }
     }
+    g_tpActor = tp;
     char key[96];
     static DWORD keySince = 0;
     if (tp) { char acls[80] = ""; UE2_ClassName(tp, acls, sizeof(acls)); snprintf(key, sizeof(key), "3P.%s", acls); }
@@ -4149,7 +4244,8 @@ int Motion_MuzzleFlashes(float pos[2][3], float age[2])
     for (int h = 1; h >= 0; --h) {
         V3 F, R, U, O;
         if (!GunWorldHand(w, h, F, R, U, O)) continue;
-        V3 tip = add(O, add(mul(F, (Reach(w, w->mf) + 0.5f) * k), mul(U, 0.55f * Reach(w, w->mu) * k)));
+        V3 tip;                                          // (the muzzle measured on the model - its shots leave there)
+        if (!DrawnMuzzle(h, tip)) tip = add(O, add(mul(F, (Reach(w, w->mf) + 0.5f) * k), mul(U, 0.55f * Reach(w, w->mu) * k)));
         pos[n][0] = tip.x; pos[n][1] = tip.y; pos[n][2] = tip.z;
         age[n] = (float)(now - (h == 1 ? g_rightShotT : g_leftShotT));
         ++n;
