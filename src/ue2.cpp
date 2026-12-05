@@ -284,6 +284,17 @@ void UE2_TurretWatch(void* pawn)
     g_tuShotPawn = (g_nmPreBegin >= 0 && g_offInstig > 0) ? pawn : nullptr;
 }
 unsigned UE2_TurretShots() { return g_tuShots; }
+// Your own shots: each projectile your pawn fires (its PreBeginPlay, with your pawn as its Instigator) - the first few are
+// logged against the muzzle of the gun you see (motion.cpp Motion_ShotSpawned). Off the rest of the time.
+void Motion_ShotSpawned(void* proj, const char* cls);
+void Motion_EffectSpawned(void* actor);
+static void* volatile g_shotPawn = nullptr;
+void UE2_ShotWatch(void* pawn)
+{
+    if (pawn && g_nmPreBegin < 0 && pFNameCtor) pFNameCtor(&g_nmPreBegin, nullptr, "PreBeginPlay", 1);
+    if (pawn && g_offInstig == -2) { g_offInstig = UE2_PropOffsetIn("Actor", "Instigator"); if (g_offInstig < 0x30 || g_offInstig > 0x1000) g_offInstig = -1; }
+    g_shotPawn = (g_nmPreBegin >= 0 && g_offInstig > 0) ? pawn : nullptr;
+}
 
 // Explosions (motion.cpp Motion_Explosion: felt in your hands, by how near they are): each actor the game spawns whose
 // class is an explosion's effect - the game's are Emitters named ...Explo... (Explosion_Med, Grenade_ThermDet_Explo_Ground,
@@ -291,6 +302,7 @@ unsigned UE2_TurretShots() { return g_tuShots; }
 // trails, glows, debris and the far-off copies (..._Dist, ...Distant) aren't. Size from the name: small 1, 2, large 3.
 void Motion_Explosion(const FVector& at, int size);
 static bool IsEmitter(void* obj);                                  // (below: its class is Engine.Emitter's or a subclass)
+static bool IsShotProjectile(void* obj);                           // (below: an Engine.Projectile, not an explosive one)
 static void ExplosionWatch(UObjectPtr self)
 {
     static void* cls[160]; static signed char kind[160]; static int n = 0; static unsigned gen = 0;
@@ -334,6 +346,15 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
         !IsBadReadPtr((uint8_t*)self + g_offInstig, 4) && *(void**)((uint8_t*)self + g_offInstig) == g_tuShotPawn) {
         char cn[96] = "";
         if (UE2_ClassName(self, cn, sizeof(cn)) && strstr(cn, "Proj")) ++g_tuShots;
+    }
+    if (g_shotPawn && func && self && *(int*)((uint8_t*)func + 0x20) == g_nmPreBegin &&
+        !IsBadReadPtr((uint8_t*)self + g_offInstig, 4) && *(void**)((uint8_t*)self + g_offInstig) == g_shotPawn) {
+        char cn[96] = "";                                          // (a gun's shot - not its effect, nor a grenade or mine)
+        if (IsShotProjectile(self)) {
+            if (UE2_ClassName(self, cn, sizeof(cn)) && !strstr(cn, "Grenade") && !strstr(cn, "FlashBang") && !strstr(cn, "Mine") &&
+                !strstr(cn, "Detonator"))
+                Motion_ShotSpawned(self, cn);
+        } else Motion_EffectSpawned(self);                         // (your gun's muzzle flash: at the gun in your hand)
     }
     if (g_capOn && func && !g_capObj && self) {
         int n = *(int*)((uint8_t*)func + 0x20);                   // UObject::Name
@@ -464,6 +485,8 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
     }
 }
 
+void Motion_BoltsBeforeDraw();
+void Motion_FlashesPlace();
 // Render the frame twice - once per eye - so both eyes show the same moment.
 static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize);
 static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize)
@@ -476,15 +499,18 @@ static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, v
     VR_FrameTime(FT_SYNC, t0 - ts);
     g_drawViewport = viewport;
     Motion_PumpInput(self, viewport);                 // controllers -> game input, once per frame
+    Motion_BoltsBeforeDraw();                         // your newest shots: kept hidden until their streak is out of the barrel
     double t1 = VR_NowMs();
     VR_FrameTime(FT_PUMP, t1 - t0);
     DrawFrame(self, edx, viewport, blit, hitData, hitSize);
+    Motion_FlashesPlace();                            // (the game put your gun's flash back on its bone as it drew: back at
+                                                      //  the muzzle, so what it makes in the next tick is made there)
     VR_FrameTime(FT_DRAW, VR_NowMs() - t1);
 }
 static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize)
 {
     if (!VR_WantDual()) {
-        NightVision_EyeBegin();
+        NightVision_EyeBegin(); Motion_FlashesPlace();
         oDraw(self, edx, viewport, blit, hitData, hitSize);
         return;
     }
@@ -498,7 +524,7 @@ static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hit
                 float saved = *ang, savedCull = g_cullFov;
                 *ang = fov;
                 g_cullFov = fov;                         // zoomed: things show from further away, as in the game's zoom
-                NightVision_EyeBegin();
+                NightVision_EyeBegin(); Motion_FlashesPlace();
                 oDraw(self, edx, viewport, blit, hitData, hitSize);
                 *ang = saved;
                 g_cullFov = savedCull;
@@ -508,7 +534,7 @@ static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hit
     }
     for (int eye = 0; eye < 2; ++eye) {
         VR_DualSetEye(eye);
-        NightVision_EyeBegin();
+        NightVision_EyeBegin(); Motion_FlashesPlace();
         oDraw(self, edx, viewport, blit, hitData, hitSize);
         VR_DualAfterDraw(eye);
     }
@@ -3528,13 +3554,15 @@ void* UE2_LoadClass(const char* path)
     if (!c && pStaticLoadObject && strchr(path, '.')) c = pStaticLoadObject(g_classClass, nullptr, path, nullptr, 0x2002 /*NoWarn|Quiet*/, nullptr);
     return c;
 }
-// Actor.Spawn(class, owner, tag, location, rotation) on `spawner`. All the optional parameters are passed.
-void* UE2_Spawn(void* spawner, void* cls, const FVector& loc, const FRotator& rot)
+// Actor.Spawn(class, owner, tag, location, rotation) on `spawner`. All the optional parameters are passed (owner: none,
+// unless one is given).
+void* UE2_Spawn(void* spawner, void* cls, const FVector& loc, const FRotator& rot, void* owner)
 {
     // Actor.Spawn(class, optional owner, optional name tag, optional vector location, optional rotator rotation): native
     // 278, so through UE2_CallNative - plain ProcessEvent refuses numbered natives without a word (nothing spawned).
     struct { void* cls; void* owner; int tag; FVector loc; FRotator rot; void* ret; uint8_t pad[32]; } p = {};
     p.cls = cls; p.loc = loc; p.rot = rot;
+    p.owner = (owner && LooksLikeUObject(owner)) ? owner : nullptr;
     if (!spawner || !cls || !LooksLikeUObject(cls) || !LooksLikeUObject(spawner)) {   // (a class or actor that's been freed:
         static int logs = 0;                                                             //  spawning through it would crash)
         if (cls && logs++ < 6) Log("UE2: Spawn skipped - %s is no longer a live object", LooksLikeUObject(cls) ? "the spawner" : "the class");
@@ -3862,6 +3890,19 @@ static bool IsA(void* obj, void* cls)                  // (obj a live object: it
     return false;
 }
 // An Emitter (Engine.Emitter or one of its subclasses): the game's explosion effects are (ExplosionWatch).
+// A gun's shot: an Engine.Projectile, but not one of CTGame's explosive ones (grenades, mines, the DC-17m's anti-armour
+// charge). Before v152 any actor your pawn spawned with "Proj" in its class's name counted - the DC-17m's bolt effect,
+// DC_17_Bolt_Proj (an Emitter), among them.
+static bool IsShotProjectile(void* obj)
+{
+    static UObjectPtr pj = nullptr, ex = nullptr; static bool exLooked = false;
+    if (!obj || !LooksLikeUObject(obj)) return false;
+    if (!pj) pj = FindClassObj("Projectile");
+    if (!pj || !IsClassObj(pj)) { pj = nullptr; return false; }
+    if (!exLooked) { exLooked = true; ex = FindClassObj("CTProjExplosive"); if (ex && !IsClassObj(ex)) ex = nullptr; }
+    if (g_offSuper == -2) { UE2_LearnClassClass(obj); LearnSuper(*(void**)((uint8_t*)obj + 0x24)); }
+    return g_offSuper >= 0 && IsA(obj, pj) && !(ex && IsA(obj, ex));
+}
 static bool IsEmitter(void* obj)
 {
     static UObjectPtr em = nullptr;

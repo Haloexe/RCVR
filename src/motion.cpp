@@ -156,6 +156,7 @@ static double g_rightShotT = -10.0;                 // last shot of the game's (
 static void Reload_Input(float dt);                 // eject / pouch / insert, falling cells - once per frame
 static void Reload_GameTick();                      // keeps the game's clip count in step with your cell - every game tick
 static void Smg_GameTick();                         // the SMG: its clip model looked up, its latch's steam spawned
+static void LeftFlash_GameTick();                   // dual pistols: the left pistol's muzzle flashes, once they're done
 static void Sg_GameTick();                          // the shotgun: a spent case's effect spawned
 static void Cc_GameTick();                          // the concussion rifle: its model looked up, its steam spawned
 static void Bc_GameTick();                          // the bowcaster: its model looked up while its magazine bars are about
@@ -251,7 +252,7 @@ static void  Turret_ObjectsFreed(bool levelGone);   // the engine freed objects 
 static void  Turret_Visibility(void* pc);           // the turret shown (its VR controls on) or hidden (the game's own view)
 static float g_tuStrafe = 0.0f;                     // on a turret: the left stick's left / right (-1..1) - a rail gun's run
 void* UE2_LoadClass(const char* path);
-void* UE2_Spawn(void* spawner, void* cls, const FVector& loc, const FRotator& rot);
+void* UE2_Spawn(void* spawner, void* cls, const FVector& loc, const FRotator& rot, void* owner = nullptr);
 int   UE2_MakeName(const char* s);
 bool  UE2_Destroy(void* actor);
 
@@ -273,6 +274,7 @@ void Motion_SwallowButtons() { g_swallowBtns = true; }
 // weapon / fire origin
 static void* g_weaponActor = nullptr;
 static DWORD g_weaponSeenMs = 0;
+static void* g_tpActor = nullptr;                     // its third-person model (Inventory.ThirdPersonActor), as last drawn
 static int   g_offFireOffset = -2;      // Weapon.FPFireOffset (-2 = not looked up yet)
 static int   g_offReticle = -1;         // Weapon.Reticle (game crosshair texture)
 static int   g_offTargetType = -1;      // PlayerController.TargetType
@@ -459,6 +461,9 @@ static V3 HandleDirFrom(V3 F, V3 R, V3 U, V3 hv) { return norm(add(add(mul(F, hv
 static bool UnderGun(WeaponCfg* w, V3 tpos);    // a point (tracking space) is under the gun, as a hand holding it from below
 static int  UnderGunTest(WeaponCfg* w, V3 tpos, float* above, float* side);   // ...the same, quietly
 static WeaponCfg* HeldCfg();
+static WeaponCfg* DrawnCfg();
+static void TrimAxes(const WeaponCfg* w, float ms, V3& F, V3& R, V3& U);
+static bool GunFrameAxes(const WeaponCfg* w, int hand, bool brace, V3& F, V3& R, V3& U);
 
 // Two-handed grip, once per frame. Squeeze the other grip with that hand near the front of the gun
 // to grab it; it stays locked to that spot on the gun until you let go (or pull your hands far apart).
@@ -481,9 +486,11 @@ static void UpdateTwoHand()
     float L = len(rel);
     WeaponCfg* cw = HeldCfg();
     V3 hv; bool handleGun = cw && LeftHandleVec(cw, hv);
+    V3 F1, R1, U1;                          // the gun's barrel as your gun hand alone holds it (its calibration's turns in)
+    if (!GunFrameAxes(DrawnCfg(), 1, false, F1, R1, U1)) { F1 = rh.aim.F; }
     if (!g_twoHanded) {
         if (!eLGrip.down) return;
-        V3 F = rh.aim.F;
+        V3 F = F1;
         if (handleGun) {                    // the gun's own handle: grab it there (where it is with the gun as you hold it)
             V3 H = add(rh.grip.pos, add(add(mul(rh.aim.F, hv.x), mul(rh.aim.R, hv.y)), mul(rh.aim.U, hv.z)));
             if (len(sub(lh.grip.pos, H)) < 0.15f) {
@@ -508,7 +515,7 @@ static void UpdateTwoHand()
     if (!eLGrip.down || L > 0.95f || L < 0.04f) { g_twoHanded = false; return; }
     if (g_twoHandle != handleGun || (g_twoHandle && (void*)cw != g_twoCfg)) { g_twoHanded = false; return; }   // the gun changed
     V3 target = mul(rel, 1.0f / L);
-    V3 ref = g_twoHandle ? HandleDirFrom(rh.aim.F, rh.aim.R, rh.aim.U, hv) : rh.aim.F;
+    V3 ref = g_twoHandle ? HandleDirFrom(rh.aim.F, rh.aim.R, rh.aim.U, hv) : F1;
     if (dot(target, ref) < cosf(50.0f * kDeg)) { g_twoHanded = false; return; }      // hand went off to the side: let go
     g_twoDir = norm(add(mul(g_twoDir, 0.35f), mul(target, 0.65f)));                     // light smoothing, no lag feel
 }
@@ -548,8 +555,10 @@ static WeaponCfg* GetWeaponCfg(const char* name)
     w->bboxTried = false; w->haveBox = false; w->sizeLogged = false; w->sm = nullptr; w->verts = nullptr; w->nVerts = 0; w->vStride = 0; w->vertsTried = false; w->handleTried = false; w->haveHandle = false;
     w->muzzleTried = false; w->haveMuzzle = false;
     w->userSized = rd("UserSize", 0) > 0.5f;
-    Log("Weapon '%s': grip offset fwd %.1f right %.1f up %.1f, trim pitch %.1f yaw %.1f roll %.1f, scale %.2f%s",
-        name, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll, w->scale, w->autoAxes ? ", orientation: automatic" : "");
+    const bool turned = w->pitch != 0.0f || w->yaw != 0.0f || w->roll != 0.0f;
+    Log("Weapon '%s': grip offset fwd %.1f right %.1f up %.1f, trim pitch %.1f yaw %.1f roll %.1f, scale %.2f%s%s",
+        name, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll, w->scale, w->autoAxes ? ", orientation: automatic" : "",
+        !turned ? "" : g_cfg.aimFollowsGun ? " - your aim turns with it" : " - the aim stays on the controller (AimFollowsGun=0)");
     return w;
 }
 static void SaveWeaponCfg(const WeaponCfg* w)
@@ -560,8 +569,11 @@ static void SaveWeaponCfg(const WeaponCfg* w)
     wr("Pitch", w->pitch); wr("Yaw", w->yaw); wr("Roll", w->roll); wr("Scale", w->scale);
     if (w->userSized) wr("UserSize", 1.0f);
     if (w->mf >= 0 && w->mu >= 0) { wr("MeshForward", (float)w->mf); wr("MeshUp", (float)w->mu); }
-    Log("Saved [%s] grip fwd %.1f right %.1f up %.1f, pitch %.1f yaw %.1f roll %.1f",
-        sec, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll);
+    const bool turned = w->pitch != 0.0f || w->yaw != 0.0f || w->roll != 0.0f;
+    Log("Saved [%s] grip fwd %.1f right %.1f up %.1f, pitch %.1f yaw %.1f roll %.1f%s",
+        sec, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll,
+        !turned ? "" : g_cfg.aimFollowsGun ? " - your aim turns with the gun (shots and crosshair down its barrel)"
+                                           : " - the aim stays on the controller (AimFollowsGun=0)");
 }
 
 static void Pulse(int hand, unsigned short us)
@@ -620,16 +632,25 @@ static void UpdateHand(int i, vr::ETrackedControllerRole role)
     }
 }
 
-// Weapon orientation (tracking space), with two-handed support.
-static bool GunAxes(V3& F, V3& R, V3& U)
+// The gun's axes (tracking space): F down its barrel, R its right, U its top. hand 1: the gun hand - brace: with
+// two-handed bracing as it is now; hand 0: the second pistol (dual pistols). w: the gun whose calibration trims turn the
+// hand's axes into the gun's (mirrored for the second pistol); null: the hand's own axes, the controller's aim.
+// The gun drawn in your hand and its aim both come from here (GunAxes): before v150 the aim was always the hand's own,
+// so a gun turned in your hand with F12 no longer pointed where its shots went.
+static bool GunFrameAxes(const WeaponCfg* w, int hand, bool brace, V3& F, V3& R, V3& U)
 {
+    if (hand != 1) {
+        const Hand& lh = g_hand[0];
+        if (!lh.aim.valid) return false;
+        F = lh.aim.F; R = lh.aim.R; U = lh.aim.U;
+        if (w) TrimAxes(w, -1.0f, F, R, U);
+        return true;
+    }
     Hand& rh = g_hand[1];
-    Hand& lh = g_hand[0];
     if (!rh.aim.valid) return false;
     F = rh.aim.F; R = rh.aim.R; U = rh.aim.U;
-    (void)lh;
     WeaponCfg* cw; V3 hv;
-    if (g_twoHanded && g_twoHandle && (cw = HeldCfg()) != nullptr && LeftHandleVec(cw, hv)) {
+    if (brace && g_twoHanded && g_twoHandle && (cw = HeldCfg()) != nullptr && LeftHandleVec(cw, hv)) {
         // braced on the gun's own handle: the gun turns (as little as it can) so that the line from your gun hand to
         // its handle points at your other hand - roll still mostly from the gun hand
         V3 hw = HandleDirFrom(F, R, U, hv), d = g_twoDir;
@@ -640,13 +661,24 @@ static bool GunAxes(V3& F, V3& R, V3& U)
             float a = atan2f(s, c);
             F = RotAxis(F, ax, a); R = RotAxis(R, ax, a); U = RotAxis(U, ax, a);
         }
-    } else if (g_twoHanded && !g_twoHandle) {   // braced: the barrel points from the gun hand to the support hand
-        F = g_twoDir;
-        R = norm(sub(R, mul(F, dot(R, F))));          // roll still comes from the gun hand
-        U = norm(sub(sub(U, mul(F, dot(U, F))), mul(R, dot(U, R))));
+        if (w) TrimAxes(w, 1.0f, F, R, U);           // (the handle was found in the hand's axes: the trims after the turn)
+    } else {
+        if (w) TrimAxes(w, 1.0f, F, R, U);
+        if (brace && g_twoHanded && !g_twoHandle) {   // braced: the barrel points from the gun hand to the support hand
+            F = g_twoDir;                             // (the gun's barrel, as turned in your hand: before v150 the
+                                                      //  hand's, and the gun's own trims then turned it off that line)
+            R = norm(sub(R, mul(F, dot(R, F))));      // roll still comes from the gun hand
+            U = norm(sub(sub(U, mul(F, dot(U, F))), mul(R, dot(U, R))));
+        }
     }
     return true;
 }
+// The aim (tracking space): down the barrel of the gun in your hand as it's drawn, turned by its calibration too
+// (AimFollowsGun; off: the controller's own aim, as before v150), with two-handed bracing. The shots, the crosshair,
+// the scope and the way the game faces you all go by it.
+static bool GunAxes(V3& F, V3& R, V3& U) { return GunFrameAxes(g_cfg.aimFollowsGun ? DrawnCfg() : nullptr, 1, true, F, R, U); }
+// ...the second pistol's (dual pistols)
+static bool LeftAimAxes(V3& F, V3& R, V3& U) { return GunFrameAxes(g_cfg.aimFollowsGun ? DrawnCfg() : nullptr, 0, false, F, R, U); }
 
 static float g_liftNow = 0.0f;                 // crouching for real: the view's lift (Motion_CameraLift) - your hands go with it
 static bool  g_ownView = false;                // ...and whether this is your own commando's view (Motion_CameraLift)
@@ -655,8 +687,9 @@ bool Motion_OwnView() { return g_ownView; }
 // held fairly level (1); holstered, or pointed up or down, its aim says nothing about where you face (0).
 float Motion_AimFacing()
 {
-    if (!g_hand[1].aim.valid || !Holster_GunOut()) return 0.0f;
-    float fz = g_hand[1].aim.F.z, c = sqrtf(fmaxf(0.0f, 1.0f - fz * fz));    // (cos of the aim's pitch)
+    V3 F, R, U;
+    if (!Holster_GunOut() || !GunAxes(F, R, U)) return 0.0f;
+    float fz = F.z, c = sqrtf(fmaxf(0.0f, 1.0f - fz * fz));                // (cos of the aim's pitch)
     float w = (c - 0.3f) / 0.4f;
     return w < 0.0f ? 0.0f : w > 1.0f ? 1.0f : w;
 }
@@ -1617,7 +1650,8 @@ void Motion_PumpInput(void* engine, void* viewport)
         static DWORD nextDiag = 0;
         if (g_hand[1].grip.valid && GetTickCount() >= nextDiag && !VR_InScreenMode()) {
             nextDiag = GetTickCount() + 5000;
-            V3 p = g_hand[1].grip.pos, f = g_hand[1].aim.F;
+            V3 p = g_hand[1].grip.pos, f = g_hand[1].aim.F, gr, gu;
+            GunAxes(f, gr, gu);                          // (the aim: down the barrel of the gun as it's turned in your hand)
             Log("Right hand: %.2f m fwd, %.2f m right, %.2f m up of the head origin; barrel dir (%.2f, %.2f, %.2f)%s; motion %s",
                 p.x, p.y, p.z, f.x, f.y, f.z, g_twoHanded ? " [two-handed]" : "", Motion_Active() ? "active" : "inactive");
         }
@@ -1625,17 +1659,29 @@ void Motion_PumpInput(void* engine, void* viewport)
 
     // ---- calibration mode (F12): move the gun on your hand, save per weapon
     static bool f12 = false;
+    // Buttons already down as calibration starts - the trigger pull that picked "Calibrate held gun" in the menu, an A
+    // held from it - aren't calibration input until they're let go. (Before v150 that pull was also the right trigger's
+    // quick turn: every calibration from the menu began with the gun pitched 90 degrees.)
+    static unsigned calHeld = 0;
+    enum { CH_RTRIG = 1, CH_A = 2, CH_B = 4, CH_X = 8, CH_Y = 16, CH_RCLICK = 32, CH_LCLICK = 64 };
     bool f12now = (GetAsyncKeyState(g_cfg.calibKey) & 0x8000) != 0;
     if ((f12now && !f12) || g_calibToggleReq) {
         g_calibToggleReq = false;
         g_calib = !g_calib;
         ReleaseAll(); g_moveX = g_moveY = 0;
+        calHeld = (eRTrig.down ? CH_RTRIG : 0) | (eA.down ? CH_A : 0) | (eB.down ? CH_B : 0) | (eX.down ? CH_X : 0) |
+                  (eY.down ? CH_Y : 0) | (eRClick.down ? CH_RCLICK : 0) | (eLClick.down ? CH_LCLICK : 0);
         if (g_calib) Log("Weapon calibration ON for '%s' - right stick: forward/right, left stick: up / yaw, A/B: pitch, X/Y: roll; "
-                         "quick 90 deg turns: right stick click = yaw, left stick click = roll, right trigger = pitch; hold left grip + right stick = size. F12 saves.", g_weaponName);
+                         "quick 90 deg turns: right stick click = yaw, left stick click = roll, right trigger = pitch; hold left grip + right stick = size. F12 saves.%s",
+                         g_weaponName, calHeld ? " (buttons held as it started wait to be let go)" : "");
         else if (g_weaponName[0]) SaveWeaponCfg(GetWeaponCfg(g_weaponName));
     }
     f12 = f12now;
     if (g_calib) {
+        auto live = [](unsigned bit, bool down) { if (!down) calHeld &= ~bit; return down && !(calHeld & bit); };
+        const bool bA = live(CH_A, eA.down), bB = live(CH_B, eB.down), bX = live(CH_X, eX.down), bY = live(CH_Y, eY.down);
+        const bool rTrig = live(CH_RTRIG, eRTrig.down) && eRTrig.pressed;
+        const bool rClick = live(CH_RCLICK, eRClick.down) && eRClick.pressed, lClick = live(CH_LCLICK, eLClick.down) && eLClick.pressed;
         if (g_weaponName[0]) {
             WeaponCfg* w = GetWeaponCfg(g_weaponName);
             auto dz = [](float v) { return fabsf(v) < 0.2f ? 0.0f : v; };
@@ -1645,11 +1691,11 @@ void Motion_PumpInput(void* engine, void* viewport)
             } else { w->gx += dz(ry) * 8.0f * dt;  w->gy += dz(rx) * 8.0f * dt; }
             w->gz += dz(ly) * 8.0f * dt;
             w->yaw += dz(lx) * 20.0f * dt;
-            if (eA.down) w->pitch += 20.0f * dt; if (eB.down) w->pitch -= 20.0f * dt;
-            if (eX.down) w->roll  += 20.0f * dt; if (eY.down) w->roll  -= 20.0f * dt;
-            if (eRClick.pressed) { w->yaw  += 90.0f; if (w->yaw  >= 360) w->yaw  -= 360; Log("Calibration: yaw %.0f", w->yaw); }
-            if (eLClick.pressed) { w->roll += 90.0f; if (w->roll >= 360) w->roll -= 360; Log("Calibration: roll %.0f", w->roll); }
-            if (eRTrig.pressed)  { w->pitch += 90.0f; if (w->pitch >= 360) w->pitch -= 360; Log("Calibration: pitch %.0f", w->pitch); }
+            if (bA) w->pitch += 20.0f * dt; if (bB) w->pitch -= 20.0f * dt;
+            if (bX) w->roll  += 20.0f * dt; if (bY) w->roll  -= 20.0f * dt;
+            if (rClick) { w->yaw  += 90.0f; if (w->yaw  >= 360) w->yaw  -= 360; Log("Calibration: yaw %.0f", w->yaw); }
+            if (lClick) { w->roll += 90.0f; if (w->roll >= 360) w->roll -= 360; Log("Calibration: roll %.0f", w->roll); }
+            if (rTrig)  { w->pitch += 90.0f; if (w->pitch >= 360) w->pitch -= 360; Log("Calibration: pitch %.0f", w->pitch); }
         }
         return;
     }
@@ -2142,6 +2188,7 @@ void Motion_PlayerTickPre(void* pc, float dt)
         }
     }
     Spawn_GameTick(pc);
+    LeftFlash_GameTick();                             // dual pistols: the left pistol's done flashes let go (or taken away)
     RlAmmo_GameTick(pc);                              // the rocket launcher holding its spare drums (RocketSpareDrums)
     Scav_GameTick(pc);                                // a scavenger droid on your face / in your hand (lets go of it when off)
     if (!g_cfg.motionControls || !VR_Ready() || !UE2_ActorOffsets(offLoc, offRot)) return;
@@ -2452,8 +2499,9 @@ static uint8_t LeftTargetType(void* pc)
 static void UpdateLeftCrosshair(void* pc, int offRot)
 {
     FVector none = { 0, 0, 0 };
-    if (!g_cfg.crosshair || !g_haveEye || !DualActive() || g_scriptedNow) { VR_SetReticle2(false, none, 0); return; }
-    V3 Fw = ToWorldDir(g_hand[0].aim.F);
+    V3 F, R, U;                                             // (down the left pistol's barrel, as it's turned in your hand)
+    if (!g_cfg.crosshair || !g_haveEye || !DualActive() || g_scriptedNow || !LeftAimAxes(F, R, U)) { VR_SetReticle2(false, none, 0); return; }
+    V3 Fw = ToWorldDir(F);
     V3 muzzle;
     if (!DrawnMuzzle(0, muzzle)) muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
     FRotator* r = (FRotator*)((uint8_t*)pc + offRot);
@@ -2596,6 +2644,12 @@ float Motion_BodySteerYaw()
     else if (back && a < 80.0f * kDeg) back = false;
     return g_moveRoomYaw + g_bodyYaw + (back ? kPi : 0.0f);
 }
+// Your first shots, logged against the gun you see (Motion_ShotSpawned, below): kShotLogs in all, three of each gun's.
+void UE2_ShotWatch(void* pawn);
+static const int kShotLogs = 12;
+static int  g_shotLogs = 0;
+static bool g_leftFiring = false;                    // the second pistol's shot, fired by RCVR: its muzzle, not the gun hand's
+static void ShotLookFollow();
 static void PlayerTickPost(void* pc)
 {
     int offLoc, offRot;
@@ -2606,6 +2660,9 @@ static void PlayerTickPost(void* pc)
     FRotator aim;
     bool turret = Turret_Active();
     if (!ScriptedNow(pc) && !turret && AimRotation(aim)) *(FRotator*)((uint8_t*)pc + offRot) = aim;
+    UE2_ShotWatch(!turret ? g_viewActor : nullptr);   // (your shots: kept hidden until out of the barrel, the first ones
+                                                       //  logged; your gun's muzzle flash: put at its muzzle as it's spawned)
+    ShotLookFollow();
     BodySteer(pc);
     Turret_AfterGameTick();
     if (turret) Turret_Crosshair(pc);                  // (the crosshair where the turret's shots go)
@@ -2633,10 +2690,9 @@ static void TrimAxes(const WeaponCfg* w, float ms, V3& F, V3& R, V3& U)
 static bool GunWorldHand(WeaponCfg* w, int hand, V3& Fw, V3& Rw, V3& Uw, V3& origin)
 {
     V3 F, R, U;
-    if (hand == 1) { if (!GunAxes(F, R, U)) return false; }
-    else { if (!g_hand[0].aim.valid || !g_hand[0].grip.valid) return false; F = g_hand[0].aim.F; R = g_hand[0].aim.R; U = g_hand[0].aim.U; }
+    if (hand != 1 && !g_hand[0].grip.valid) return false;
+    if (!GunFrameAxes(w, hand, true, F, R, U)) return false;      // (the hand's axes turned by the gun's own trims)
     float ms = hand == 1 ? 1.0f : -1.0f;
-    TrimAxes(w, ms, F, R, U);
     Fw = ToWorldDir(F); Rw = ToWorldDir(R); Uw = ToWorldDir(U);
     V3 handPos = ToWorldPos(g_hand[hand].grip.pos);
     // The mesh origin sits away from the grip by the grip offset (mesh space: forward, right, up),
@@ -2981,6 +3037,8 @@ static int ExactGrip(const WeaponCfg* w)
 }
 
 static WeaponCfg* HeldCfg() { return (g_weaponName[0] && strncmp(g_weaponName, "3P.", 3) == 0) ? GetWeaponCfg(g_weaponName) : nullptr; }
+// The gun drawn in your hand - its third-person model, or the game's first-person gun: whose calibration places it.
+static WeaponCfg* DrawnCfg() { return g_weaponName[0] ? GetWeaponCfg(g_weaponName) : nullptr; }
 
 // The middle of a gun's muzzle, from its model: its front - the furthest point along the barrel with a few vertices
 // within a couple of units behind it (the heavy repeater has a lone spike 38 units past its barrel) - and the middle of
@@ -3049,6 +3107,633 @@ static bool DrawnMuzzle(int hand, V3& out)
     if (!(k > 0.0f) || k > 50.0f) return false;
     out = add(gO, add(add(mul(gF, (f + 1.0f) * k), mul(gR, r * k)), mul(gU, u * k)));
     return true;
+}
+// How the game draws a gun's bolt (the first shot of each gun's): its speed, whether it's one of the engine's laser
+// bolts, its own look, and the effect it carries (Projectile.ProjectileEffect, spawned as its ParticleFX) - where that
+// sits and how far its streak reaches. In VR the streak's tail shows behind the gun for a frame or two as it's fired:
+// what's logged here is what it takes to start it at the muzzle instead.
+static struct { void* proj; double t0; V3 at, dir; char cls[64]; } g_shotFx = {};
+static int OffIn(const char* c, const char* n) { int o = UE2_PropOffsetIn(c, n); return (o >= 0x28 && o < 0x2000) ? o : -1; }
+static void ShotLook(void* proj, const char* cls, V3 at, V3 dir)
+{
+    static bool init = false; static int oSpeed, oEffect, oDrawType, oMesh, oMeshV, oScale, oScale3D, oBolt = -1; static uint32_t mBolt = 0;
+    if (!init) {
+        init = true;
+        oMeshV = OffIn("Actor", "Mesh");
+        oSpeed = OffIn("Projectile", "Speed"); oEffect = OffIn("Projectile", "ProjectileEffect");
+        oDrawType = OffIn("Actor", "DrawType"); oMesh = OffIn("Actor", "StaticMesh"); oScale = OffIn("Actor", "DrawScale"); oScale3D = OffIn("Actor", "DrawScale3D");
+        int o; uint32_t m; if (UE2_BoolProp("Projectile", "bLaserBolt", o, m)) { oBolt = o; mBolt = m; }
+    }
+    auto rd = [&](int o, int n) { return o >= 0 && !IsBadReadPtr((uint8_t*)proj + o, n); };
+    float speed = rd(oSpeed, 4) ? *(float*)((uint8_t*)proj + oSpeed) : -1.0f;
+    bool bolt = rd(oBolt, 4) && (*(uint32_t*)((uint8_t*)proj + oBolt) & mBolt) != 0;
+    void* fxCls = rd(oEffect, 4) ? *(void**)((uint8_t*)proj + oEffect) : nullptr;
+    int drawType = rd(oDrawType, 1) ? *((uint8_t*)proj + oDrawType) : -1;
+    void* mesh = rd(oMesh, 4) ? *(void**)((uint8_t*)proj + oMesh) : nullptr;
+    if (!mesh && rd(oMeshV, 4)) mesh = *(void**)((uint8_t*)proj + oMeshV);    // (drawn as a mesh: its Mesh, not a StaticMesh)
+    float scale = rd(oScale, 4) ? *(float*)((uint8_t*)proj + oScale) : 0.0f;
+    FVector s3 = rd(oScale3D, 12) ? *(FVector*)((uint8_t*)proj + oScale3D) : FVector{ 0, 0, 0 };
+    const char* fxName = fxCls && UE2_IsLive(fxCls) ? UE2_ObjName(fxCls) : nullptr;
+    const char* meshName = mesh && UE2_IsLive(mesh) ? UE2_ObjName(mesh) : nullptr;
+    Log("Shots: '%s' - speed %.0f units/s (%.0f a frame at 90 Hz)%s, drawn as type %d%s%s, size %.2f (%.2f x %.2f x %.2f), its effect %s",
+        cls, speed, speed / 90.0f, bolt ? ", one of the engine's laser bolts" : "", drawType, meshName ? " with " : "", meshName ? meshName : "",
+        scale, s3.X, s3.Y, s3.Z, fxName ? fxName : "none");
+    g_shotFx.proj = proj; g_shotFx.t0 = NowSec(); g_shotFx.at = at; g_shotFx.dir = dir;
+    snprintf(g_shotFx.cls, sizeof(g_shotFx.cls), "%s", cls);
+}
+// ...a tick or more later: its effect, once the game has spawned it (each tick until then, for up to a second)
+static void ShotLookFollow()
+{
+    if (!g_shotFx.proj) return;
+    void* proj = g_shotFx.proj;
+    char pc[96] = "";                                              // (still that bolt - not another object in its place)
+    if (NowSec() - g_shotFx.t0 > 1.0 || !UE2_IsLive(proj) || !UE2_ClassName(proj, pc, sizeof(pc)) || strcmp(pc, g_shotFx.cls) != 0) {
+        Log("Shots: '%s' - gone before its effect could be looked at", g_shotFx.cls); g_shotFx.proj = nullptr; return;
+    }
+    static bool init = false; static int oFX, oEmitters, oSize, oDir, oOffset, oMax, oMeshE, oBeam;
+    if (!init) {
+        init = true;
+        oFX = OffIn("Projectile", "ParticleFX"); oEmitters = OffIn("Emitter", "Emitters");
+        oSize = OffIn("ParticleEmitter", "StartSizeRange"); oDir = OffIn("ParticleEmitter", "UseDirectionAs");
+        oOffset = OffIn("ParticleEmitter", "StartLocationOffset"); oMax = OffIn("ParticleEmitter", "MaxParticles");
+        oMeshE = OffIn("MeshEmitter", "StaticMesh"); oBeam = OffIn("BeamEmitter", "BeamDistanceRange");
+    }
+    if (oFX < 0 || IsBadReadPtr((uint8_t*)proj + oFX, 4)) { Log("Shots: '%s' - Projectile.ParticleFX not found", g_shotFx.cls); g_shotFx.proj = nullptr; return; }
+    void* fx = *(void**)((uint8_t*)proj + oFX);
+    if (!fx) return;                                               // (not spawned yet)
+    g_shotFx.proj = nullptr;
+    if (!UE2_IsLive(fx)) return;
+    int offLoc, offRot;
+    char fc[96] = "?"; UE2_ClassName(fx, fc, sizeof(fc));
+    V3 pl = g_shotFx.at, el = g_shotFx.at;
+    if (UE2_ActorOffsets(offLoc, offRot) && !IsBadReadPtr((uint8_t*)proj + offLoc, 12) && !IsBadReadPtr((uint8_t*)fx + offLoc, 12)) {
+        const FVector& a = *(const FVector*)((uint8_t*)proj + offLoc); const FVector& b = *(const FVector*)((uint8_t*)fx + offLoc);
+        pl = v3(a.X, a.Y, a.Z); el = v3(b.X, b.Y, b.Z);
+    }
+    Log("Shots: '%s' - after %.0f ms it's %.0f units on; its effect %s sits %+.1f units along its flight from it",
+        g_shotFx.cls, (NowSec() - g_shotFx.t0) * 1000.0, len(sub(pl, g_shotFx.at)), fc, dot(sub(el, pl), g_shotFx.dir));
+    if (oEmitters < 0 || IsBadReadPtr((uint8_t*)fx + oEmitters, 8)) return;
+    void** data = *(void***)((uint8_t*)fx + oEmitters);
+    int n = *(int*)((uint8_t*)fx + oEmitters + 4);
+    if (!data || n <= 0 || n > 32 || IsBadReadPtr(data, n * 4)) return;
+    for (int i = 0; i < n && i < 6; ++i) {
+        uint8_t* e = (uint8_t*)data[i];
+        if (!e || !UE2_IsLive(e)) continue;
+        char ec[96] = "?"; UE2_ClassName(e, ec, sizeof(ec));
+        auto ok = [&](int o, int sz) { return o >= 0 && !IsBadReadPtr(e + o, sz); };
+        const float* sr = ok(oSize, 24) ? (const float*)(e + oSize) : nullptr;
+        const float* lo = ok(oOffset, 12) ? (const float*)(e + oOffset) : nullptr;
+        void* em = (strstr(ec, "Mesh") && ok(oMeshE, 4)) ? *(void**)(e + oMeshE) : nullptr;
+        const float* br = (strstr(ec, "Beam") && ok(oBeam, 8)) ? (const float*)(e + oBeam) : nullptr;
+        char extra[160] = "";
+        if (em && UE2_IsLive(em)) snprintf(extra, sizeof(extra), ", mesh %s", UE2_ObjName(em));
+        else if (br) snprintf(extra, sizeof(extra), ", beam %.0f..%.0f long", br[0], br[1]);
+        Log("Shots:   its emitter %d: %s - size x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f, direction as %d, start offset (%.1f, %.1f, %.1f), up to %d at once%s",
+            i, ec, sr ? sr[0] : 0.0f, sr ? sr[1] : 0.0f, sr ? sr[2] : 0.0f, sr ? sr[3] : 0.0f, sr ? sr[4] : 0.0f, sr ? sr[5] : 0.0f,
+            ok(oDir, 1) ? (int)e[oDir] : -1, lo ? lo[0] : 0.0f, lo ? lo[1] : 0.0f, lo ? lo[2] : 0.0f, ok(oMax, 4) ? *(int*)(e + oMax) : -1, extra);
+    }
+}
+// ---- your bolts out of the barrel. The game draws a laser bolt (Projectile.bLaserBolt) with an effect it carries
+// (Projectile.ParticleFX): a long sprite along its flight, centred on the shot - the DC-15s's is 10 x 100 x 10 units, so it
+// reaches 100 units ahead of the shot and 100 behind. The frame you fired, that rear half reached back past your gun: the
+// shot looked as if it came from behind your hand. (In the flat game the shot starts at your eye, so it's behind the
+// camera.) Each of your laser bolts - the shot and its effect - is kept hidden until it's as far out of the muzzle as its
+// effect reaches (BoltHide, 100%), so the streak starts at the barrel; at most a quarter of a second. Only what's drawn:
+// the shot flies and hits as it did. Hidden before each frame is drawn (ue2.cpp hkDraw). v151 hid them for 45 ms instead,
+// but a bolt's first 45 ms took it only 70 - 100 units out; and it took the DC-17m's effect (DC_17_Bolt_Proj) for a shot of
+// its own, which left it hidden for good.
+struct HiddenBolt { void* proj; void* fx; double t0; V3 at; bool projHid, fxHid; int frames; float reach; char cls[48]; };
+static HiddenBolt g_bolts[24];
+static int g_nBolts = 0;
+static unsigned g_boltsGen = 0;
+static int g_offHidden = -2, g_offPFX = -1, g_offLaserBolt = -1, g_offEmitters = -1, g_offStartSize = -1;
+static uint32_t g_maskHidden = 0, g_maskLaserBolt = 0;
+static int g_boltLogs = 0;
+static const float  kBoltReachDefault = 100.0f;    // (a bolt whose effect can't be measured: the DC-15s's)
+static const double kBoltMaxHideS = 0.25;
+static bool BoltOffsets()
+{
+    if (g_offHidden == -2) {
+        int o; uint32_t m;
+        if (UE2_BoolProp("Actor", "bHidden", o, m)) { g_offHidden = o; g_maskHidden = m; } else g_offHidden = -1;
+        if (UE2_BoolProp("Projectile", "bLaserBolt", o, m)) { g_offLaserBolt = o; g_maskLaserBolt = m; }
+        g_offPFX = OffIn("Projectile", "ParticleFX");
+        g_offEmitters = OffIn("Emitter", "Emitters");
+        g_offStartSize = OffIn("ParticleEmitter", "StartSizeRange");
+        Log("Bolts: your laser bolts kept hidden until they're as far out of the muzzle as their effect reaches (BoltHide %.0f%%) - "
+            "Actor.bHidden %s, Projectile.bLaserBolt %s, ParticleFX %s, its emitters' sizes %s", g_cfg.boltHide,
+            g_offHidden >= 0 ? "found" : "NOT found (they can't be hidden)", g_offLaserBolt >= 0 ? "found" : "not found (every shot is hidden)",
+            g_offPFX >= 0 ? "found" : "not found (only the shot itself is hidden)",
+            g_offEmitters >= 0 && g_offStartSize >= 0 ? "found" : "not found (each taken to reach 100 units)");
+    }
+    return g_offHidden >= 0;
+}
+static bool HiddenBit(void* a, bool hide)          // sets it; returns what it was
+{
+    uint32_t* p = (uint32_t*)((uint8_t*)a + g_offHidden);
+    if (IsBadReadPtr(p, 4)) return false;
+    const bool was = (*p & g_maskHidden) != 0;
+    if (hide) *p |= g_maskHidden; else *p &= ~g_maskHidden;
+    return was;
+}
+// What RCVR has hidden, each once however many of your shots want it hidden: its own state is kept from the first and
+// put back when the last lets go. (v151 kept it per shot: two that hid the same effect could leave it hidden for good.)
+struct HidRec { void* obj; int refs; bool was; };
+static HidRec g_hid[64];
+static int g_nHid = 0;
+static void HideRef(void* a)
+{
+    for (int i = 0; i < g_nHid; ++i) if (g_hid[i].obj == a) { ++g_hid[i].refs; return; }
+    if (g_nHid >= (int)(sizeof(g_hid) / sizeof(g_hid[0]))) return;      // (full: left as it is)
+    g_hid[g_nHid].obj = a; g_hid[g_nHid].refs = 1; g_hid[g_nHid].was = HiddenBit(a, true); ++g_nHid;
+}
+static void HideUnref(void* a, bool live)          // live: still that object, so it can be put back
+{
+    for (int i = 0; i < g_nHid; ++i) if (g_hid[i].obj == a) {
+        if (--g_hid[i].refs > 0) return;
+        if (live) HiddenBit(a, g_hid[i].was);
+        g_hid[i] = g_hid[--g_nHid];
+        return;
+    }
+}
+// How far a bolt's effect reaches from the shot along its flight: the largest particle its emitters start with
+// (Emitter.Emitters' StartSizeRange - a sprite's size reaches that far each way from its middle). 0: can't tell.
+static float BoltReach(void* fx)
+{
+    if (!fx || g_offEmitters < 0 || g_offStartSize < 0 || IsBadReadPtr((uint8_t*)fx + g_offEmitters, 8)) return 0.0f;
+    void** data = *(void***)((uint8_t*)fx + g_offEmitters);
+    const int n = *(int*)((uint8_t*)fx + g_offEmitters + 4);
+    if (!data || n <= 0 || n > 32 || IsBadReadPtr(data, n * 4)) return 0.0f;
+    float r = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        uint8_t* e = (uint8_t*)data[i];
+        if (!e || !UE2_IsLive(e) || IsBadReadPtr(e + g_offStartSize, 24)) continue;
+        const float* sz = (const float*)(e + g_offStartSize);           // X min/max, Y min/max, Z min/max
+        for (int k = 0; k < 6; ++k) if (sz[k] == sz[k] && fabsf(sz[k]) < 5000.0f && fabsf(sz[k]) > r) r = fabsf(sz[k]);
+    }
+    return r;
+}
+static void BoltTrack(void* proj, const char* cls)
+{
+    if (!(g_cfg.boltHide > 0.0f) || !Motion_Active() || !BoltOffsets()) return;
+    if (g_offLaserBolt >= 0) {                     // only the engine's laser bolts - not a rocket, nor a sonic blast
+        if (IsBadReadPtr((uint8_t*)proj + g_offLaserBolt, 4) || !(*(uint32_t*)((uint8_t*)proj + g_offLaserBolt) & g_maskLaserBolt)) return;
+    }
+    if (g_boltsGen != UE2_ObjectsGen()) { g_boltsGen = UE2_ObjectsGen(); g_nBolts = 0; g_nHid = 0; }
+    if (g_nBolts >= (int)(sizeof(g_bolts) / sizeof(g_bolts[0]))) return;
+    for (int i = 0; i < g_nBolts; ++i) if (g_bolts[i].proj == proj) return;
+    int offLoc, offRot;
+    HiddenBolt& b = g_bolts[g_nBolts++];
+    memset(&b, 0, sizeof(b));
+    b.proj = proj; b.t0 = NowSec();
+    snprintf(b.cls, sizeof(b.cls), "%s", cls);
+    if (UE2_ActorOffsets(offLoc, offRot) && !IsBadReadPtr((uint8_t*)proj + offLoc, 12)) {
+        const FVector& L = *(const FVector*)((uint8_t*)proj + offLoc); b.at = v3(L.X, L.Y, L.Z);
+    }
+}
+void Motion_BoltsBeforeDraw()
+{
+    if (!g_nBolts) return;
+    if (g_boltsGen != UE2_ObjectsGen()) { g_boltsGen = UE2_ObjectsGen(); g_nBolts = 0; g_nHid = 0; return; }   // (a level gone,
+                                                                                                                 //  its actors with it)
+    const double now = NowSec();
+    const float share = g_cfg.boltHide * 0.01f;
+    int offLoc, offRot; const bool locs = UE2_ActorOffsets(offLoc, offRot);
+    int keep = 0;
+    for (int i = 0; i < g_nBolts; ++i) {
+        HiddenBolt b = g_bolts[i];
+        char pc[64] = "";                               // (still that shot - not another object in its place)
+        const bool alive = UE2_IsLive(b.proj) && UE2_ClassName(b.proj, pc, sizeof(pc)) && strcmp(pc, b.cls) == 0;
+        void* fx = nullptr;
+        if (alive && g_offPFX >= 0 && !IsBadReadPtr((uint8_t*)b.proj + g_offPFX, 4)) fx = *(void**)((uint8_t*)b.proj + g_offPFX);
+        if (fx && (!UE2_IsLive(fx) || fx == b.proj)) fx = nullptr;
+        if (fx != b.fx) {                               // its effect came (or changed): the one before let go
+            if (b.fx && b.fxHid) HideUnref(b.fx, UE2_IsLive(b.fx));
+            b.fx = fx; b.fxHid = false; b.reach = 0.0f;
+        }
+        if (b.fx && !(b.reach > 0.0f)) b.reach = BoltReach(b.fx);
+        const float reach = b.reach > 1.0f ? b.reach : kBoltReachDefault;
+        float out = -1.0f;                              // how far it is from the muzzle it left
+        if (alive && locs && !IsBadReadPtr((uint8_t*)b.proj + offLoc, 12)) {
+            const FVector& L = *(const FVector*)((uint8_t*)b.proj + offLoc); out = len(sub(v3(L.X, L.Y, L.Z), b.at));
+        }
+        const double age = now - b.t0;
+        if (!alive || !(share > 0.0f) || age >= kBoltMaxHideS || out >= reach * share) {   // out of the barrel (or gone): drawn
+            if (b.projHid) HideUnref(b.proj, alive);
+            if (b.fx && b.fxHid) HideUnref(b.fx, UE2_IsLive(b.fx));
+            if (g_boltLogs < 8) {
+                ++g_boltLogs;
+                if (alive) Log("Bolts: '%s' shown %.0f units out of the muzzle, %.0f ms and %d frames after it was fired - its effect reaches %.0f units "
+                               "each way%s%s", b.cls, out, age * 1000.0, b.frames, reach, b.reach > 1.0f ? "" : b.fx ? " (taken: its size unread)" : " (taken: no effect of its own)",
+                               age >= kBoltMaxHideS && out < reach * share ? " - shown at the time limit" : "");
+                else Log("Bolts: '%s' was gone %.0f ms after it was fired, still hidden (%d frames) - it hit something right in front of the gun",
+                         b.cls, age * 1000.0, b.frames);
+            }
+            continue;
+        }
+        if (!b.projHid) { HideRef(b.proj); b.projHid = true; }
+        if (b.fx && !b.fxHid) { HideRef(b.fx); b.fxHid = true; }
+        ++b.frames;
+        g_bolts[keep++] = b;
+    }
+    g_nBolts = keep;
+}
+// ---- the game's muzzle flash, at the gun in your hand. The first-person gun carries its flash (Weapon.MuzzleClass,
+// spawned as Weapon.MuzzleFlash on its MuzzleBone): an effect in the world, where the flat game's gun is - in front of
+// your eyes and below. RCVR draws the gun in your hand instead, so the flash showed away from its barrel (v152 and
+// before). Now, before each eye is drawn (ue2.cpp DrawFrame: the game puts it back on its bone as it draws its gun),
+// once more after the frame (so what it makes in the next tick starts there) and as one is spawned, it's put at the
+// muzzle of the gun you see, facing down its barrel. The third-person gun's own (WeaponAttachment.MuzzleFlash) too.
+static int g_offWMuzFX = -2, g_offWMuzCls = -1, g_offAMuzFX = -1, g_offAMuzCls = -1, g_offWBreech = -1, g_offCoordSys = -1;
+static int g_flashLogs = 0;
+static void FlashOffsets()
+{
+    if (g_offWMuzFX != -2) return;
+    g_offWMuzFX = OffIn("Weapon", "MuzzleFlash"); g_offWMuzCls = OffIn("Weapon", "MuzzleClass");
+    g_offAMuzFX = OffIn("WeaponAttachment", "MuzzleFlash"); g_offAMuzCls = OffIn("WeaponAttachment", "MuzzleClass");
+    g_offWBreech = OffIn("Weapon", "BreechEffect"); g_offCoordSys = OffIn("ParticleEmitter", "CoordinateSystem");
+    Log("Muzzle flash: Weapon.MuzzleFlash %s, MuzzleClass %s; WeaponAttachment.MuzzleFlash %s - put at the muzzle of the gun in your hand",
+        g_offWMuzFX >= 0 ? "found" : "NOT found", g_offWMuzCls >= 0 ? "found" : "not found", g_offAMuzFX >= 0 ? "found" : "not found");
+}
+static bool FlashesWanted()
+{
+    return Motion_Active() && !VR_InScreenMode() && !Turret_Active() && !g_scriptedNow && Holster_GunOut() && g_weaponActor &&
+           GetTickCount() - g_weaponSeenMs < 300;
+}
+static bool FlashPose(int hand, V3& at, FRotator& rot) // the muzzle of the gun in that hand (1 the gun hand, 0 the second
+{                                                      // pistol), and down its barrel
+    WeaponCfg* w = DrawnCfg();
+    V3 F, R, U;
+    if (!w || (hand != 1 && !g_hand[0].grip.valid) || !GunFrameAxes(w, hand, true, F, R, U)) return false;
+    const V3 Fw = ToWorldDir(F), Uw = ToWorldDir(U);
+    if (!DrawnMuzzle(hand, at)) at = add(ToWorldPos(g_hand[hand].grip.pos), mul(Fw, MuzzleFwd()));
+    rot = RotFromAxes(Fw, Uw);
+    return true;
+}
+static void PutFlash(void* fx, const V3& at, const FRotator& rot, int offLoc, int offRot, const char* whose)
+{
+    if (!fx || !UE2_IsLive(fx) || IsBadReadPtr((uint8_t*)fx + offLoc, 12) || IsBadReadPtr((uint8_t*)fx + offRot, 12)) return;
+    FVector& L = *(FVector*)((uint8_t*)fx + offLoc);
+    if (g_flashLogs < 6) {                               // (each flash's first time: what it is, how far off it was)
+        static void* seen[6]; bool known = false;
+        for (int i = 0; i < g_flashLogs; ++i) known = known || seen[i] == fx;
+        if (!known) {
+            seen[g_flashLogs++] = fx;
+            char fc[96] = "?"; UE2_ClassName(fx, fc, sizeof(fc));
+            char cs[64] = "";                            // (its emitters' coordinate system: 1 = moves with it)
+            if (g_offCoordSys >= 0) {
+                static int oEm = -2; if (oEm == -2) oEm = OffIn("Emitter", "Emitters");
+                if (oEm >= 0 && !IsBadReadPtr((uint8_t*)fx + oEm, 8)) {
+                    void** data = *(void***)((uint8_t*)fx + oEm); int n = *(int*)((uint8_t*)fx + oEm + 4);
+                    if (data && n > 0 && n <= 16 && !IsBadReadPtr(data, n * 4)) {
+                        size_t l = 0; l += snprintf(cs + l, sizeof(cs) - l, ", its emitters' coordinates");
+                        for (int i = 0; i < n && i < 6 && l < sizeof(cs) - 4; ++i) {
+                            uint8_t* e = (uint8_t*)data[i];
+                            if (e && UE2_IsLive(e) && !IsBadReadPtr(e + g_offCoordSys, 1)) l += snprintf(cs + l, sizeof(cs) - l, " %d", (int)e[g_offCoordSys]);
+                        }
+                    }
+                }
+            }
+            Log("Muzzle flash: '%s' (%s) put at the muzzle of the gun in your hand - it was %.0f units from it%s",
+                fc, whose, len(sub(v3(L.X, L.Y, L.Z), at)), cs);
+        }
+    }
+    L.X = at.x; L.Y = at.y; L.Z = at.z;
+    *(FRotator*)((uint8_t*)fx + offRot) = rot;
+}
+// ---- the second pistol's muzzle flash (dual wielding). The game's flash belongs to its own gun (Weapon.MuzzleClass,
+// made and set off as that gun fires); the left pistol's shots are RCVR's (Ammunition.DoFire), which make only the bolt -
+// so it had no flash of the game's (v153 and before: only RCVR's faint glow). Now each left shot makes that same effect
+// (the first-person gun's - or its third-person model's, if that's the one drawn for you) at the left pistol's muzzle,
+// owned as the game's own is (so it's drawn for you as that one is), and keeps it there,
+// down that barrel, as your hand moves (its particles move with it) until it's done. One that doesn't take itself away
+// when it's done is taken away after 2 seconds (from the game tick) - one whose emitters keep on making particles (that
+// the game must stop itself) after 0.1 s, a flash's length. An emitter isn't set off until it's the flash's own: just
+// spawned, its emitters can still be its class's shared ones, and setting those off would change every flash after it.
+struct LeftFlash { void* fx; void* cls; double t0; float keep; bool own, trig; };   // own: RCVR takes it away (it doesn't
+                                                                                    // itself); trig: still to be set off
+static const int kMaxLeftFlash = 32;
+static const double kLeftFlashKeep = 2.0, kLeftFlashLoopKeep = 0.1;
+static LeftFlash g_lfx[kMaxLeftFlash];
+static int g_nLfx = 0;
+static LeftFlash g_lfxKill[8];                         // (pushed out of the list early - more shots than it holds: taken
+static int g_nLfxKill = 0;                             //  away in the next game tick)
+static unsigned g_lfxGen = 0;
+static bool g_lfxSpawning = false;                     // (Motion_EffectSpawned: that one isn't the right gun's)
+static int g_flashOwnerKind[2] = { -1, -1 };          // the game's own flashes' Owners ([0] the first-person gun's, [1] its
+                                                       // third-person model's): -1 not seen, 0 none, 1 that gun, 2 you
+static int g_flashDrawn[2] = { -1, -1 };               // ...and whether each is drawn for you (-1 not seen yet)
+// The emitters' settings that decide how a flash shows (looked up by name; -1 = not in this engine).
+static struct EmitterProps {
+    bool init; int emitters, owner, sotr, maxp; int ad, del, hid, onlyOwn, ownNo, dis, td, rot, resp;
+    uint32_t mad, mdel, mhid, monlyOwn, mownNo, mdis, mtd, mrot, mresp;
+} g_ep = {};
+static void EmitterPropsInit()
+{
+    if (g_ep.init) return;
+    g_ep.init = true;
+    g_ep.emitters = OffIn("Emitter", "Emitters"); g_ep.owner = OffIn("Actor", "Owner");
+    g_ep.sotr = OffIn("ParticleEmitter", "SpawnOnTriggerRange"); g_ep.maxp = OffIn("ParticleEmitter", "MaxParticles");
+    auto b = [](const char* c, const char* n, int& o, uint32_t& m) { if (!UE2_BoolProp(c, n, o, m) || o < 0x28 || o >= 0x2000) { o = -1; m = 0; } };
+    b("Emitter", "AutoDestroy", g_ep.ad, g_ep.mad);            b("Actor", "bDeleteMe", g_ep.del, g_ep.mdel);
+    b("Actor", "bHidden", g_ep.hid, g_ep.mhid);
+    b("Actor", "bOnlyOwnerSee", g_ep.onlyOwn, g_ep.monlyOwn);  b("Actor", "bOwnerNoSee", g_ep.ownNo, g_ep.mownNo);
+    b("ParticleEmitter", "Disabled", g_ep.dis, g_ep.mdis);     b("ParticleEmitter", "TriggerDisabled", g_ep.td, g_ep.mtd);
+    b("ParticleEmitter", "ResetOnTrigger", g_ep.rot, g_ep.mrot); b("ParticleEmitter", "RespawnDeadParticles", g_ep.resp, g_ep.mresp);
+}
+static int RdBit(void* o, int off, uint32_t m)         // a bool property: 1 / 0, or -1 (not known)
+{
+    if (!o || off < 0 || !m || IsBadReadPtr((uint8_t*)o + off, 4)) return -1;
+    return (*(uint32_t*)((uint8_t*)o + off) & m) ? 1 : 0;
+}
+static int FlashEmitters(void* fx, void** out, int maxN) // its emitters (Emitter.Emitters)
+{
+    if (!fx || g_ep.emitters < 0 || IsBadReadPtr((uint8_t*)fx + g_ep.emitters, 8)) return 0;
+    void** data = *(void***)((uint8_t*)fx + g_ep.emitters); int n = *(int*)((uint8_t*)fx + g_ep.emitters + 4);
+    if (!data || n <= 0 || n > 32 || IsBadReadPtr(data, n * 4)) return 0;
+    int k = 0;
+    for (int i = 0; i < n && k < maxN; ++i) if (data[i] && UE2_IsLive(data[i])) out[k++] = data[i];
+    return k;
+}
+// Whether a flash just made has to be set off to show: an emitter of it that waits for that (switched off until then, or
+// making its particles only then). One that plays as it's made isn't set off (that can switch an emitter off instead).
+static bool FlashOwnEmitters(void* fx)                 // its emitters are its own (made for it), not its class's
+{
+    void* e[16]; const int n = FlashEmitters(fx, e, 16);
+    for (int i = 0; i < n; ++i) if (IsBadReadPtr((uint8_t*)e[i] + 0x18, 4) || *(void**)((uint8_t*)e[i] + 0x18) != fx) return false;
+    return n > 0;                                      // (UObject.Outer: the flash itself once they're its own)
+}
+static bool FlashLoops(void* fx)                       // an emitter of it keeps on making particles (RespawnDeadParticles)
+{
+    void* e[16]; const int n = FlashEmitters(fx, e, 16);
+    for (int i = 0; i < n; ++i) if (RdBit(e[i], g_ep.resp, g_ep.mresp) == 1) return true;
+    return false;
+}
+static bool FlashTrigger(void* fx)                     // Emitter.Trigger(Other, EventInstigator), as the game sets one off
+{
+    struct { void* other; void* inst; uint8_t pad[16]; } tp = {}; tp.other = g_weaponActor; tp.inst = g_viewActor;
+    return UE2_CallFunction(fx, "Trigger", &tp);
+}
+static int FlashNeedsTrigger(void* fx)                 // 1 yes, 0 no, -1 not known (not set off)
+{
+    void* e[16]; int n = FlashEmitters(fx, e, 16), known = 0;
+    for (int i = 0; i < n; ++i) {
+        const int td = RdBit(e[i], g_ep.td, g_ep.mtd), dis = RdBit(e[i], g_ep.dis, g_ep.mdis);
+        float sot = 0.0f;
+        if (g_ep.sotr >= 0 && !IsBadReadPtr((uint8_t*)e[i] + g_ep.sotr, 8)) sot = *(float*)((uint8_t*)e[i] + g_ep.sotr + 4);
+        if (td < 0) continue;
+        ++known;
+        if (td == 0 && (dis == 1 || sot > 0.0f)) return 1;
+    }
+    return known ? 0 : -1;
+}
+static void* ActorOwner(void* a)
+{
+    return (a && g_ep.owner >= 0 && UE2_IsLive(a) && !IsBadReadPtr((uint8_t*)a + g_ep.owner, 4)) ? *(void**)((uint8_t*)a + g_ep.owner) : nullptr;
+}
+static int FlashDrawnForYou(void* fx)                  // the engine draws it in your view: 1 / 0, -1 not known
+{
+    const int hid = RdBit(fx, g_ep.hid, g_ep.mhid), only = RdBit(fx, g_ep.onlyOwn, g_ep.monlyOwn), no = RdBit(fx, g_ep.ownNo, g_ep.mownNo);
+    if (hid < 0) return -1;
+    if (hid == 1) return 0;
+    bool yours = false;                                // (owned by you: you, your controller, or something of theirs)
+    void* o = fx;
+    for (int i = 0; i < 6 && o && !yours; ++i) { yours = o == g_viewActor || o == g_lastPC; o = ActorOwner(o); }
+    if (only == 1 && !yours) return 0;
+    if (no == 1 && yours) return 0;
+    return 1;
+}
+static int OwnerKind(void* fx, void* gun)              // whose it is: 0 no one's, 1 that gun's, 2 yours
+{
+    void* ow = ActorOwner(fx);
+    (void)gun;                                         // (anything else's: taken as that gun's)
+    return !ow ? 0 : ow == g_viewActor || ow == g_lastPC ? 2 : 1;
+}
+static void FlashDescribe(void* fx, char* d, size_t cap)   // (the log: what decides how - and for whom - it shows)
+{
+    size_t l = 0; d[0] = 0;
+    auto yn = [](int v) { return v < 0 ? "?" : v ? "yes" : "no"; };
+    void* ow = g_ep.owner >= 0 && !IsBadReadPtr((uint8_t*)fx + g_ep.owner, 4) ? *(void**)((uint8_t*)fx + g_ep.owner) : nullptr;
+    char oc[64] = "none"; if (ow) UE2_ClassName(ow, oc, sizeof(oc));
+    l += snprintf(d + l, cap - l, "owner %s, drawn for you %s (hidden %s, only its owner sees it %s, its owner doesn't %s), takes "
+                  "itself away when done %s", oc, yn(FlashDrawnForYou(fx)), yn(RdBit(fx, g_ep.hid, g_ep.mhid)),
+                  yn(RdBit(fx, g_ep.onlyOwn, g_ep.monlyOwn)), yn(RdBit(fx, g_ep.ownNo, g_ep.mownNo)), yn(RdBit(fx, g_ep.ad, g_ep.mad)));
+    void* e[16]; int n = FlashEmitters(fx, e, 16);
+    l += snprintf(d + l, cap - l, "; %d emitters (off / ignores triggers / restarts when set off / particles when set off / keeps "
+                  "making them / max):", n);
+    for (int i = 0; i < n && i < 6 && l + 48 < cap; ++i) {
+        float sot = g_ep.sotr >= 0 && !IsBadReadPtr((uint8_t*)e[i] + g_ep.sotr, 8) ? *(float*)((uint8_t*)e[i] + g_ep.sotr + 4) : -1.0f;
+        int mx = g_ep.maxp >= 0 && !IsBadReadPtr((uint8_t*)e[i] + g_ep.maxp, 4) ? *(int*)((uint8_t*)e[i] + g_ep.maxp) : -1;
+        l += snprintf(d + l, cap - l, " [%s %s %s %.0f %s %d]", yn(RdBit(e[i], g_ep.dis, g_ep.mdis)), yn(RdBit(e[i], g_ep.td, g_ep.mtd)),
+                      yn(RdBit(e[i], g_ep.rot, g_ep.mrot)), sot, yn(RdBit(e[i], g_ep.resp, g_ep.mresp)), mx);
+    }
+}
+static bool LeftFlashOK(const LeftFlash& f)            // still that flash (not gone, nor another object where it was)
+{
+    if (!f.fx || !UE2_IsLive(f.fx) || IsBadReadPtr((uint8_t*)f.fx + 0x24, 4) || *(void**)((uint8_t*)f.fx + 0x24) != f.cls) return false;
+    return RdBit(f.fx, g_ep.del, g_ep.mdel) != 1;      // (not destroyed: bDeleteMe)
+}
+static void LeftFlashForget(void* a)                   // a new actor where one was: that one is gone
+{
+    int keep = 0;
+    for (int i = 0; i < g_nLfx; ++i) if (g_lfx[i].fx != a) g_lfx[keep++] = g_lfx[i];
+    g_nLfx = keep;
+    keep = 0;
+    for (int i = 0; i < g_nLfxKill; ++i) if (g_lfxKill[i].fx != a) g_lfxKill[keep++] = g_lfxKill[i];
+    g_nLfxKill = keep;
+}
+// A left shot (DualUpdate, straight after its DoFire - where its bolt was made): its flash, at its muzzle - the game's
+// flash for the pistol that's drawn for you (the first-person gun's, or its third-person model's; both if both are).
+static void LeftFlashFire(const V3& at, const V3& Fw, const V3& Uw)
+{
+    FlashOffsets(); EmitterPropsInit();
+    if (g_lfxGen != UE2_ObjectsGen()) { g_lfxGen = UE2_ObjectsGen(); g_nLfx = 0; g_nLfxKill = 0; }
+    void* w = g_weaponActor;
+    void* tp = g_tpActor && UE2_IsLive(g_tpActor) ? g_tpActor : nullptr;
+    void* cl[2] = { nullptr, nullptr };
+    if (w && g_offWMuzCls >= 0 && !IsBadReadPtr((uint8_t*)w + g_offWMuzCls, 4)) cl[0] = *(void**)((uint8_t*)w + g_offWMuzCls);
+    if (tp && g_offAMuzCls >= 0 && !IsBadReadPtr((uint8_t*)tp + g_offAMuzCls, 4)) cl[1] = *(void**)((uint8_t*)tp + g_offAMuzCls);
+    for (int k = 0; k < 2; ++k) if (cl[k] && !UE2_IsLive(cl[k])) cl[k] = nullptr;
+    bool want[2] = { cl[0] && g_flashDrawn[0] != 0, cl[1] && cl[1] != cl[0] && g_flashDrawn[1] == 1 };
+    if (!want[0] && !want[1]) want[0] = cl[0] != nullptr;   // (neither known to be drawn: the first-person gun's)
+    if (!want[0] && !want[1]) want[1] = cl[1] != nullptr;
+    static int logs = 0;
+    if (!want[0] && !want[1]) {
+        if (logs++ < 2) Log("Muzzle flash: the left pistol gets none - the pistol has no flash of its own (Weapon.MuzzleClass)");
+        return;
+    }
+    const FVector loc = { at.x, at.y, at.z };
+    const FRotator rot = RotFromAxes(Fw, Uw);
+    for (int k = 0; k < 2; ++k) {
+        if (!want[k]) continue;
+        void* gun = k ? tp : w;
+        void* owner = g_flashOwnerKind[k] == 0 ? nullptr : g_flashOwnerKind[k] == 2 ? g_viewActor : gun;   // (as the game's
+        g_lfxSpawning = true;                                                                               //  own is; not seen
+        void* fx = UE2_Spawn(w, cl[k], loc, rot, owner);                                                    //  yet: that gun's)
+        g_lfxSpawning = false;
+        if (!fx) { if (logs++ < 3) Log("Muzzle flash: the left pistol's NOT made (the game refused to spawn it)"); continue; }
+        LeftFlashForget(fx);                           // (an older one where this one now is: gone)
+        const bool wait = FlashNeedsTrigger(fx) == 1, ownE = FlashOwnEmitters(fx), loops = FlashLoops(fx);
+        bool trigOK = false, trig = wait;
+        if (wait && ownE) { trigOK = FlashTrigger(fx); trig = false; }   // (else: once its emitters are its own - LeftFlashSetOff)
+        if (g_nLfx == kMaxLeftFlash) {                 // (full: the oldest let go - taken away in the next game tick)
+            if (g_lfx[0].own && g_nLfxKill < 8) g_lfxKill[g_nLfxKill++] = g_lfx[0];
+            memmove(g_lfx, g_lfx + 1, sizeof(g_lfx[0]) * (kMaxLeftFlash - 1)); --g_nLfx;
+        }
+        const bool own = loops || RdBit(fx, g_ep.ad, g_ep.mad) != 1 || (wait && !trig && !trigOK);   // (one never set off
+        g_lfx[g_nLfx++] = { fx, cl[k], NowSec(), (float)(loops ? kLeftFlashLoopKeep : kLeftFlashKeep), own, trig };  //  may never end)
+        if (logs < 3) {
+            ++logs;
+            char cn[96] = "?", d[512]; UE2_ClassName(fx, cn, sizeof(cn)); FlashDescribe(fx, d, sizeof(d));
+            Log("Muzzle flash: the left pistol's '%s' (as the %s gun's) made at its muzzle%s%s%s - %s", cn, k ? "third-person" : "first-person",
+                !wait ? "" : !ownE ? ", to be set off once its emitters are its own (they wait for that)" :
+                        trigOK ? ", set off (its emitters wait for that)" : ", but its Trigger NOT found (its emitters wait for it)",
+                loops ? ", taken away after 0.1 s (its emitters don't stop by themselves)" : "",
+                g_flashOwnerKind[k] < 0 ? " (owned by the pistol: the game's own not seen yet)" : "", d);
+        }
+    }
+}
+// The ones still to be set off, once their emitters are their own (DualUpdate before each frame is drawn, and the game
+// tick): a frame or two after the shot.
+static void LeftFlashSetOff()
+{
+    if (!g_nLfx || g_lfxGen != UE2_ObjectsGen()) return;
+    const double now = NowSec();
+    static int logs = 0;
+    for (int i = 0; i < g_nLfx; ++i) {
+        LeftFlash& f = g_lfx[i];
+        if (!f.trig) continue;
+        if (!LeftFlashOK(f)) { f.trig = false; continue; }
+        if (FlashOwnEmitters(f.fx)) {
+            f.trig = false;
+            const bool ok = FlashTrigger(f.fx);
+            if (!ok) f.own = true;                     // (never set off: it may never end by itself)
+            if (logs++ < 3) Log("Muzzle flash: the left pistol's flash set off %.0f ms after its shot, once its emitters were its own%s",
+                                (now - f.t0) * 1000.0, ok ? "" : " - but its Trigger NOT found");
+        } else if (now - f.t0 > 0.25) {
+            f.trig = false; f.own = true;
+            if (logs++ < 3) Log("Muzzle flash: the left pistol's flash never got emitters of its own - not set off (it may not show)");
+        }
+    }
+}
+static void LeftFlashesPlace(int offLoc, int offRot)   // each eye (Motion_FlashesPlace): at the left pistol's muzzle
+{
+    if (!g_nLfx || g_lfxGen != UE2_ObjectsGen() || !DualActive()) return;
+    V3 at; FRotator rot;
+    if (!FlashPose(0, at, rot)) return;
+    const double now = NowSec();
+    for (int i = 0; i < g_nLfx; ++i)
+        if (now - g_lfx[i].t0 < g_lfx[i].keep && LeftFlashOK(g_lfx[i])) PutFlash(g_lfx[i].fx, at, rot, offLoc, offRot, "the second pistol's");
+}
+static void LeftFlash_GameTick()                       // (Motion_PlayerTickPre) the done ones let go - or taken away
+{
+    if (!g_nLfx && !g_nLfxKill) return;
+    if (g_lfxGen != UE2_ObjectsGen()) { g_nLfx = 0; g_nLfxKill = 0; return; }   // (a level gone: its flashes with it)
+    for (int i = 0; i < g_nLfxKill; ++i) if (LeftFlashOK(g_lfxKill[i])) UE2_Destroy(g_lfxKill[i].fx);
+    g_nLfxKill = 0;
+    const double now = NowSec();
+    int keep = 0, gone = 0;
+    float goneAt = 0.0f;
+    static int logs = 0;
+    LeftFlashSetOff();
+    for (int i = 0; i < g_nLfx; ++i) {
+        const LeftFlash f = g_lfx[i];
+        if (!LeftFlashOK(f)) continue;                 // (done: it took itself away)
+        if (now - f.t0 < f.keep) { g_lfx[keep++] = f; continue; }
+        if (f.own && UE2_Destroy(f.fx)) { ++gone; goneAt = f.keep; }   // (else it's left to take itself away)
+    }
+    g_nLfx = keep;
+    if (gone && logs++ < 2) Log("Muzzle flash: the left pistol's flash taken away %.1f s after its shot (it doesn't go by itself)", goneAt);
+}
+void Motion_FlashesPlace()                             // before each eye is drawn, and after the frame (ue2.cpp)
+{
+    const bool gun = FlashesWanted();
+    if (!gun && !g_nLfx) return;
+    FlashOffsets();
+    int offLoc, offRot;
+    if (!UE2_ActorOffsets(offLoc, offRot)) return;
+    V3 at; FRotator rot;
+    if (gun && FlashPose(1, at, rot)) {
+        void* tp = g_tpActor;
+        void* fx[2] = { nullptr, nullptr };
+        if (g_offWMuzFX >= 0 && !IsBadReadPtr((uint8_t*)g_weaponActor + g_offWMuzFX, 4)) fx[0] = *(void**)((uint8_t*)g_weaponActor + g_offWMuzFX);
+        if (tp && g_offAMuzFX >= 0 && UE2_IsLive(tp) && !IsBadReadPtr((uint8_t*)tp + g_offAMuzFX, 4)) fx[1] = *(void**)((uint8_t*)tp + g_offAMuzFX);
+        PutFlash(fx[0], at, rot, offLoc, offRot, "the first-person gun's");
+        PutFlash(fx[1], at, rot, offLoc, offRot, "the third-person gun's");
+        if (DualMode()) {                              // (dual pistols: which of them the left pistol's should be like)
+            EmitterPropsInit();
+            for (int k = 0; k < 2; ++k)
+                if (fx[k] && UE2_IsLive(fx[k])) { g_flashDrawn[k] = FlashDrawnForYou(fx[k]); g_flashOwnerKind[k] = OwnerKind(fx[k], k ? tp : g_weaponActor); }
+        }
+    }
+    LeftFlashesPlace(offLoc, offRot);
+}
+// An actor your pawn just spawned that isn't a shot (ue2.cpp: its PreBeginPlay): your gun's muzzle flash starts at the
+// muzzle of the gun in your hand, so what it makes first is made there.
+void Motion_EffectSpawned(void* a)
+{
+    if (!a || g_lfxSpawning) return;                   // (the left pistol's own, being made: RCVR puts it at that muzzle)
+    if (g_nLfx || g_nLfxKill) LeftFlashForget(a);      // (where one of the left pistol's flashes was: that one is gone)
+    if (!FlashesWanted()) return;
+    FlashOffsets();
+    if (IsBadReadPtr((uint8_t*)a + 0x24, 4)) return;
+    void* cls = *(void**)((uint8_t*)a + 0x24);
+    void* mc = g_offWMuzCls >= 0 && !IsBadReadPtr((uint8_t*)g_weaponActor + g_offWMuzCls, 4) ? *(void**)((uint8_t*)g_weaponActor + g_offWMuzCls) : nullptr;
+    void* tp = g_tpActor;
+    void* ac = tp && g_offAMuzCls >= 0 && UE2_IsLive(tp) && !IsBadReadPtr((uint8_t*)tp + g_offAMuzCls, 4) ? *(void**)((uint8_t*)tp + g_offAMuzCls) : nullptr;
+    if (!cls || (cls != mc && cls != ac)) return;
+    {                                                  // whose it is, and whether it's drawn for you (the left pistol's are
+        EmitterPropsInit();                            // made like the one that is)
+        const int k = cls == mc ? 0 : 1;
+        g_flashOwnerKind[k] = OwnerKind(a, k ? tp : g_weaponActor);
+        g_flashDrawn[k] = FlashDrawnForYou(a);
+        static void* seen[8]; static int nSeen = 0;
+        bool known = false;
+        for (int i = 0; i < nSeen; ++i) known = known || seen[i] == cls;
+        if (!known && nSeen < 8) {                     // (each gun's flash once: how it's set up to show)
+            seen[nSeen++] = cls;
+            char cn[96] = "?", d[512]; UE2_ClassName(a, cn, sizeof(cn)); FlashDescribe(a, d, sizeof(d));
+            Log("Muzzle flash: the game's '%s' (the %s gun's) - %s", cn, k ? "third-person" : "first-person", d);
+        }
+    }
+    int offLoc, offRot;
+    V3 at; FRotator rot;
+    if (UE2_ActorOffsets(offLoc, offRot) && FlashPose(1, at, rot)) PutFlash(a, at, rot, offLoc, offRot, "as it was spawned");
+}
+// A projectile your pawn just fired (ue2.cpp: its PreBeginPlay): where it starts against the muzzle of the gun you see
+// (DrawnMuzzle - where RCVR has the shots leave), and which way it flies against that gun's barrel as it's drawn. The
+// first three of each gun's, twelve in all. A shot that starts behind the muzzle, or flies off the barrel, shows here.
+void Motion_ShotSpawned(void* proj, const char* cls)
+{
+    if (!proj || !cls) return;
+    BoltTrack(proj, cls);                                // (a laser bolt: kept hidden until it's out of the barrel)
+    if (g_shotLogs >= kShotLogs) return;
+    static char seen[8][64]; static int seenN[8]; static int nSeen = 0;
+    int k = -1;
+    for (int i = 0; i < nSeen; ++i) if (!strcmp(seen[i], cls)) { k = i; break; }
+    if (k < 0) { if (nSeen >= 8) return; k = nSeen++; snprintf(seen[k], sizeof(seen[k]), "%s", cls); seenN[k] = 0; }
+    if (seenN[k] >= 3) return;
+    int offLoc, offRot;
+    if (!g_haveEye || !UE2_ActorOffsets(offLoc, offRot) || IsBadReadPtr((uint8_t*)proj + offLoc, 12) ||
+        IsBadReadPtr((uint8_t*)proj + offRot, 12)) return;
+    WeaponCfg* w = DrawnCfg();
+    const int hand = g_leftFiring ? 0 : 1;
+    V3 gF, gR, gU, gO, muzzle;
+    if (!w || !GunWorldHand(w, hand, gF, gR, gU, gO)) return;
+    const bool onModel = DrawnMuzzle(hand, muzzle);
+    if (!onModel) muzzle = add(ToWorldPos(g_hand[hand].grip.pos), mul(gF, MuzzleFwd()));
+    const FVector L = *(const FVector*)((uint8_t*)proj + offLoc);
+    const FRotator Rr = *(const FRotator*)((uint8_t*)proj + offRot);
+    const V3 d = sub(v3(L.X, L.Y, L.Z), muzzle);
+    const float p = Rr.Pitch * kRotToRad, y = Rr.Yaw * kRotToRad;
+    const V3 dir = v3(cosf(p) * cosf(y), cosf(p) * sinf(y), sinf(p));
+    const float off = acosf(fmaxf(-1.0f, fminf(1.0f, dot(dir, gF)))) / kDeg, along = dot(d, gF);
+    ++seenN[k]; ++g_shotLogs;
+    Log("Shots: %s'%s' started %.1f units %s the muzzle of the gun you see (%+.1f right, %+.1f up of its barrel line) and "
+        "flies %.1f deg off its barrel%s", hand == 0 ? "the left pistol's " : "", cls, fabsf(along), along >= 0.0f ? "in front of" : "behind",
+        dot(d, gR), dot(d, gU), off, onModel ? "" : " (no model to find its muzzle on: MuzzleForward in front of your hand)");
+    static bool looked[8];                               // (each gun's once - one looked at at a time)
+    if (!looked[k] && !g_shotFx.proj) { looked[k] = true; ShotLook(proj, cls, v3(L.X, L.Y, L.Z), dir); }
 }
 static bool LeftHandleVec(WeaponCfg* w, V3& hv)
 {
@@ -3274,6 +3959,7 @@ bool Motion_WeaponDraw(void* fpWeapon, const char* cls, void** drawActor, FVecto
             }
         }
     }
+    g_tpActor = tp;
     char key[96];
     static DWORD keySince = 0;
     if (tp) { char acls[80] = ""; UE2_ClassName(tp, acls, sizeof(acls)); snprintf(key, sizeof(key), "3P.%s", acls); }
@@ -3679,6 +4365,7 @@ static float AmmoMax(void* ammo) { int m = *(int*)((uint8_t*)ammo + kOffMaxAmmo)
 
 static void DualUpdate(float dt)
 {
+    LeftFlashSetOff();                      // (a left shot's flash still to be set off: once its emitters are its own)
     bool on = DualMode();
     void* ammo = on ? DualAmmo() : nullptr;
     if (!ammo) on = false;
@@ -3716,7 +4403,9 @@ static void DualUpdate(float dt)
     if (st && *st && !StrHasI(st, "idle") && !StrHasI(st, "fire")) return;
     if (g_leftCharge < 1.0f) { if (eLTrig.pressed) Buzz(0, 600, 0.02); return; }
 
-    V3 Fw = ToWorldDir(g_hand[0].aim.F);
+    V3 lF, lR, lU;                                          // (down the left pistol's barrel, as it's turned in your hand)
+    if (!LeftAimAxes(lF, lR, lU)) return;
+    V3 Fw = ToWorldDir(lF);
     V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
     if (!DrawnMuzzle(0, muzzle)) {   // from the end of the barrel you see (its middle; else the model's box)
         WeaponCfg* w = GetWeaponCfg(g_weaponName);
@@ -3735,8 +4424,11 @@ static void DualUpdate(float dt)
     float* gameCharge = (float*)((uint8_t*)ammo + g_offCharge);
     float saved = *gameCharge;
     *gameCharge = mx;
+    g_leftFiring = true;                                     // (its shot measured against the left pistol's muzzle)
     bool ok = UE2_CallFunction(ammo, "DoFire", &parms);
+    g_leftFiring = false;
     *gameCharge = saved;
+    if (ok) LeftFlashFire(muzzle, Fw, ToWorldDir(lU));       // the pistol's own muzzle flash, at the left muzzle
     if (g_offFireSound > 0) {
         void* snd = *(void**)((uint8_t*)g_weaponActor + g_offFireSound);
         bool played = false;
@@ -3825,7 +4517,8 @@ int Motion_MuzzleFlashes(float pos[2][3], float age[2])
     for (int h = 1; h >= 0; --h) {
         V3 F, R, U, O;
         if (!GunWorldHand(w, h, F, R, U, O)) continue;
-        V3 tip = add(O, add(mul(F, (Reach(w, w->mf) + 0.5f) * k), mul(U, 0.55f * Reach(w, w->mu) * k)));
+        V3 tip;                                          // (the muzzle measured on the model - its shots leave there)
+        if (!DrawnMuzzle(h, tip)) tip = add(O, add(mul(F, (Reach(w, w->mf) + 0.5f) * k), mul(U, 0.55f * Reach(w, w->mu) * k)));
         pos[n][0] = tip.x; pos[n][1] = tip.y; pos[n][2] = tip.z;
         age[n] = (float)(now - (h == 1 ? g_rightShotT : g_leftShotT));
         ++n;
@@ -4776,10 +5469,11 @@ static bool BraceSqueezeAt(V3 p)
 static bool NearGunFront(V3 p)
 {
     Hand& rh = g_hand[1];
-    if (!rh.aim.valid) return false;
+    V3 F, R, U;                                      // (along the gun's barrel as your gun hand holds it)
+    if (!rh.aim.valid || !GunFrameAxes(DrawnCfg(), 1, false, F, R, U)) return false;
     V3 rel = sub(p, rh.grip.pos);
-    float along = dot(rel, rh.aim.F);
-    float perp = len(sub(rel, mul(rh.aim.F, along)));
+    float along = dot(rel, F);
+    float perp = len(sub(rel, mul(F, along)));
     return g_cfg.twoHanded && along > 0.05f && along < 0.72f && perp < 0.17f + 0.10f * along;   // UpdateTwoHand's cone, a bit wider
 }
 
@@ -6791,12 +7485,7 @@ static bool HolsterPose(int s, void* weapon, int hand, V3& P, V3& F, V3& R, V3& 
 // The gun's frame in your hand (tracking space): grip point and axes, with the weapon's calibration trims.
 static bool GunTrackFrame(WeaponCfg* w, int hand, V3& P, V3& F, V3& R, V3& U)
 {
-    if (hand == 1) { if (!GunAxes(F, R, U)) return false; }
-    else { if (!g_hand[0].aim.valid) return false; F = g_hand[0].aim.F; R = g_hand[0].aim.R; U = g_hand[0].aim.U; }
-    float ms = hand == 1 ? 1.0f : -1.0f;
-    if (w->yaw)   { F = RotAxis(F, U, ms * w->yaw * kDeg);   R = RotAxis(R, U, ms * w->yaw * kDeg); }
-    if (w->pitch) { F = RotAxis(F, R, w->pitch * kDeg); U = RotAxis(U, R, w->pitch * kDeg); }
-    if (w->roll)  { R = RotAxis(R, F, ms * w->roll * kDeg);  U = RotAxis(U, F, ms * w->roll * kDeg); }
+    if (!GunFrameAxes(w, hand, true, F, R, U)) return false;
     if (!g_hand[hand].grip.valid) return false;
     P = g_hand[hand].grip.pos;
     return true;
@@ -7302,10 +7991,7 @@ static bool GunFrameT(V3& O, V3& X, V3& Y, V3& Z)
     WeaponCfg* w = GetWeaponCfg(g_weaponName);
     if (!w->haveBox || ExactGrip(w) != 0 || !g_hand[1].grip.valid) return false;
     V3 F, R, U;
-    if (!GunAxes(F, R, U)) return false;
-    if (w->yaw)   { F = RotAxis(F, U, w->yaw * kDeg);   R = RotAxis(R, U, w->yaw * kDeg); }
-    if (w->pitch) { F = RotAxis(F, R, w->pitch * kDeg); U = RotAxis(U, R, w->pitch * kDeg); }
-    if (w->roll)  { R = RotAxis(R, F, w->roll * kDeg);  U = RotAxis(U, F, w->roll * kDeg); }
+    if (!GunFrameAxes(w, 1, true, F, R, U)) return false;
     float ax = w->gx, ay = w->gy, az = w->gz, hA, hU;
     if (GunHandle(w, hA, hU)) { float k = w->scale * g_gameDS; ax += hA * k; az += hU * k; }
     O = sub(g_hand[1].grip.pos, mul(add(add(mul(F, ax), mul(R, ay)), mul(U, az)), 1.0f / g_cfg.worldScale));
