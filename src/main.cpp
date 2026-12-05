@@ -104,6 +104,7 @@ void LoadConfig(const char* ini)
     c.leftHanded         = IniBool (ini, "LeftHanded",         c.leftHanded);
     c.twoHanded          = IniBool (ini, "TwoHanded",          c.twoHanded);
     c.aimPitch           = IniFloat(ini, "AimPitch",           c.aimPitch);
+    c.aimFollowsGun      = IniBool (ini, "AimFollowsGun",      c.aimFollowsGun);
     c.aimConvergence     = IniFloat(ini, "AimConvergence",     c.aimConvergence);
     c.muzzleForward      = IniFloat(ini, "MuzzleForward",      c.muzzleForward);
     c.snapTurn           = IniBool (ini, "SnapTurn",           c.snapTurn);

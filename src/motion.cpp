@@ -459,6 +459,9 @@ static V3 HandleDirFrom(V3 F, V3 R, V3 U, V3 hv) { return norm(add(add(mul(F, hv
 static bool UnderGun(WeaponCfg* w, V3 tpos);    // a point (tracking space) is under the gun, as a hand holding it from below
 static int  UnderGunTest(WeaponCfg* w, V3 tpos, float* above, float* side);   // ...the same, quietly
 static WeaponCfg* HeldCfg();
+static WeaponCfg* DrawnCfg();
+static void TrimAxes(const WeaponCfg* w, float ms, V3& F, V3& R, V3& U);
+static bool GunFrameAxes(const WeaponCfg* w, int hand, bool brace, V3& F, V3& R, V3& U);
 
 // Two-handed grip, once per frame. Squeeze the other grip with that hand near the front of the gun
 // to grab it; it stays locked to that spot on the gun until you let go (or pull your hands far apart).
@@ -481,9 +484,11 @@ static void UpdateTwoHand()
     float L = len(rel);
     WeaponCfg* cw = HeldCfg();
     V3 hv; bool handleGun = cw && LeftHandleVec(cw, hv);
+    V3 F1, R1, U1;                          // the gun's barrel as your gun hand alone holds it (its calibration's turns in)
+    if (!GunFrameAxes(DrawnCfg(), 1, false, F1, R1, U1)) { F1 = rh.aim.F; }
     if (!g_twoHanded) {
         if (!eLGrip.down) return;
-        V3 F = rh.aim.F;
+        V3 F = F1;
         if (handleGun) {                    // the gun's own handle: grab it there (where it is with the gun as you hold it)
             V3 H = add(rh.grip.pos, add(add(mul(rh.aim.F, hv.x), mul(rh.aim.R, hv.y)), mul(rh.aim.U, hv.z)));
             if (len(sub(lh.grip.pos, H)) < 0.15f) {
@@ -508,7 +513,7 @@ static void UpdateTwoHand()
     if (!eLGrip.down || L > 0.95f || L < 0.04f) { g_twoHanded = false; return; }
     if (g_twoHandle != handleGun || (g_twoHandle && (void*)cw != g_twoCfg)) { g_twoHanded = false; return; }   // the gun changed
     V3 target = mul(rel, 1.0f / L);
-    V3 ref = g_twoHandle ? HandleDirFrom(rh.aim.F, rh.aim.R, rh.aim.U, hv) : rh.aim.F;
+    V3 ref = g_twoHandle ? HandleDirFrom(rh.aim.F, rh.aim.R, rh.aim.U, hv) : F1;
     if (dot(target, ref) < cosf(50.0f * kDeg)) { g_twoHanded = false; return; }      // hand went off to the side: let go
     g_twoDir = norm(add(mul(g_twoDir, 0.35f), mul(target, 0.65f)));                     // light smoothing, no lag feel
 }
@@ -548,8 +553,10 @@ static WeaponCfg* GetWeaponCfg(const char* name)
     w->bboxTried = false; w->haveBox = false; w->sizeLogged = false; w->sm = nullptr; w->verts = nullptr; w->nVerts = 0; w->vStride = 0; w->vertsTried = false; w->handleTried = false; w->haveHandle = false;
     w->muzzleTried = false; w->haveMuzzle = false;
     w->userSized = rd("UserSize", 0) > 0.5f;
-    Log("Weapon '%s': grip offset fwd %.1f right %.1f up %.1f, trim pitch %.1f yaw %.1f roll %.1f, scale %.2f%s",
-        name, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll, w->scale, w->autoAxes ? ", orientation: automatic" : "");
+    const bool turned = w->pitch != 0.0f || w->yaw != 0.0f || w->roll != 0.0f;
+    Log("Weapon '%s': grip offset fwd %.1f right %.1f up %.1f, trim pitch %.1f yaw %.1f roll %.1f, scale %.2f%s%s",
+        name, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll, w->scale, w->autoAxes ? ", orientation: automatic" : "",
+        !turned ? "" : g_cfg.aimFollowsGun ? " - your aim turns with it" : " - the aim stays on the controller (AimFollowsGun=0)");
     return w;
 }
 static void SaveWeaponCfg(const WeaponCfg* w)
@@ -560,8 +567,11 @@ static void SaveWeaponCfg(const WeaponCfg* w)
     wr("Pitch", w->pitch); wr("Yaw", w->yaw); wr("Roll", w->roll); wr("Scale", w->scale);
     if (w->userSized) wr("UserSize", 1.0f);
     if (w->mf >= 0 && w->mu >= 0) { wr("MeshForward", (float)w->mf); wr("MeshUp", (float)w->mu); }
-    Log("Saved [%s] grip fwd %.1f right %.1f up %.1f, pitch %.1f yaw %.1f roll %.1f",
-        sec, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll);
+    const bool turned = w->pitch != 0.0f || w->yaw != 0.0f || w->roll != 0.0f;
+    Log("Saved [%s] grip fwd %.1f right %.1f up %.1f, pitch %.1f yaw %.1f roll %.1f%s",
+        sec, w->gx, w->gy, w->gz, w->pitch, w->yaw, w->roll,
+        !turned ? "" : g_cfg.aimFollowsGun ? " - your aim turns with the gun (shots and crosshair down its barrel)"
+                                           : " - the aim stays on the controller (AimFollowsGun=0)");
 }
 
 static void Pulse(int hand, unsigned short us)
@@ -620,16 +630,25 @@ static void UpdateHand(int i, vr::ETrackedControllerRole role)
     }
 }
 
-// Weapon orientation (tracking space), with two-handed support.
-static bool GunAxes(V3& F, V3& R, V3& U)
+// The gun's axes (tracking space): F down its barrel, R its right, U its top. hand 1: the gun hand - brace: with
+// two-handed bracing as it is now; hand 0: the second pistol (dual pistols). w: the gun whose calibration trims turn the
+// hand's axes into the gun's (mirrored for the second pistol); null: the hand's own axes, the controller's aim.
+// The gun drawn in your hand and its aim both come from here (GunAxes): before v150 the aim was always the hand's own,
+// so a gun turned in your hand with F12 no longer pointed where its shots went.
+static bool GunFrameAxes(const WeaponCfg* w, int hand, bool brace, V3& F, V3& R, V3& U)
 {
+    if (hand != 1) {
+        const Hand& lh = g_hand[0];
+        if (!lh.aim.valid) return false;
+        F = lh.aim.F; R = lh.aim.R; U = lh.aim.U;
+        if (w) TrimAxes(w, -1.0f, F, R, U);
+        return true;
+    }
     Hand& rh = g_hand[1];
-    Hand& lh = g_hand[0];
     if (!rh.aim.valid) return false;
     F = rh.aim.F; R = rh.aim.R; U = rh.aim.U;
-    (void)lh;
     WeaponCfg* cw; V3 hv;
-    if (g_twoHanded && g_twoHandle && (cw = HeldCfg()) != nullptr && LeftHandleVec(cw, hv)) {
+    if (brace && g_twoHanded && g_twoHandle && (cw = HeldCfg()) != nullptr && LeftHandleVec(cw, hv)) {
         // braced on the gun's own handle: the gun turns (as little as it can) so that the line from your gun hand to
         // its handle points at your other hand - roll still mostly from the gun hand
         V3 hw = HandleDirFrom(F, R, U, hv), d = g_twoDir;
@@ -640,13 +659,24 @@ static bool GunAxes(V3& F, V3& R, V3& U)
             float a = atan2f(s, c);
             F = RotAxis(F, ax, a); R = RotAxis(R, ax, a); U = RotAxis(U, ax, a);
         }
-    } else if (g_twoHanded && !g_twoHandle) {   // braced: the barrel points from the gun hand to the support hand
-        F = g_twoDir;
-        R = norm(sub(R, mul(F, dot(R, F))));          // roll still comes from the gun hand
-        U = norm(sub(sub(U, mul(F, dot(U, F))), mul(R, dot(U, R))));
+        if (w) TrimAxes(w, 1.0f, F, R, U);           // (the handle was found in the hand's axes: the trims after the turn)
+    } else {
+        if (w) TrimAxes(w, 1.0f, F, R, U);
+        if (brace && g_twoHanded && !g_twoHandle) {   // braced: the barrel points from the gun hand to the support hand
+            F = g_twoDir;                             // (the gun's barrel, as turned in your hand: before v150 the
+                                                      //  hand's, and the gun's own trims then turned it off that line)
+            R = norm(sub(R, mul(F, dot(R, F))));      // roll still comes from the gun hand
+            U = norm(sub(sub(U, mul(F, dot(U, F))), mul(R, dot(U, R))));
+        }
     }
     return true;
 }
+// The aim (tracking space): down the barrel of the gun in your hand as it's drawn, turned by its calibration too
+// (AimFollowsGun; off: the controller's own aim, as before v150), with two-handed bracing. The shots, the crosshair,
+// the scope and the way the game faces you all go by it.
+static bool GunAxes(V3& F, V3& R, V3& U) { return GunFrameAxes(g_cfg.aimFollowsGun ? DrawnCfg() : nullptr, 1, true, F, R, U); }
+// ...the second pistol's (dual pistols)
+static bool LeftAimAxes(V3& F, V3& R, V3& U) { return GunFrameAxes(g_cfg.aimFollowsGun ? DrawnCfg() : nullptr, 0, false, F, R, U); }
 
 static float g_liftNow = 0.0f;                 // crouching for real: the view's lift (Motion_CameraLift) - your hands go with it
 static bool  g_ownView = false;                // ...and whether this is your own commando's view (Motion_CameraLift)
@@ -655,8 +685,9 @@ bool Motion_OwnView() { return g_ownView; }
 // held fairly level (1); holstered, or pointed up or down, its aim says nothing about where you face (0).
 float Motion_AimFacing()
 {
-    if (!g_hand[1].aim.valid || !Holster_GunOut()) return 0.0f;
-    float fz = g_hand[1].aim.F.z, c = sqrtf(fmaxf(0.0f, 1.0f - fz * fz));    // (cos of the aim's pitch)
+    V3 F, R, U;
+    if (!Holster_GunOut() || !GunAxes(F, R, U)) return 0.0f;
+    float fz = F.z, c = sqrtf(fmaxf(0.0f, 1.0f - fz * fz));                // (cos of the aim's pitch)
     float w = (c - 0.3f) / 0.4f;
     return w < 0.0f ? 0.0f : w > 1.0f ? 1.0f : w;
 }
@@ -1617,7 +1648,8 @@ void Motion_PumpInput(void* engine, void* viewport)
         static DWORD nextDiag = 0;
         if (g_hand[1].grip.valid && GetTickCount() >= nextDiag && !VR_InScreenMode()) {
             nextDiag = GetTickCount() + 5000;
-            V3 p = g_hand[1].grip.pos, f = g_hand[1].aim.F;
+            V3 p = g_hand[1].grip.pos, f = g_hand[1].aim.F, gr, gu;
+            GunAxes(f, gr, gu);                          // (the aim: down the barrel of the gun as it's turned in your hand)
             Log("Right hand: %.2f m fwd, %.2f m right, %.2f m up of the head origin; barrel dir (%.2f, %.2f, %.2f)%s; motion %s",
                 p.x, p.y, p.z, f.x, f.y, f.z, g_twoHanded ? " [two-handed]" : "", Motion_Active() ? "active" : "inactive");
         }
@@ -1625,17 +1657,29 @@ void Motion_PumpInput(void* engine, void* viewport)
 
     // ---- calibration mode (F12): move the gun on your hand, save per weapon
     static bool f12 = false;
+    // Buttons already down as calibration starts - the trigger pull that picked "Calibrate held gun" in the menu, an A
+    // held from it - aren't calibration input until they're let go. (Before v150 that pull was also the right trigger's
+    // quick turn: every calibration from the menu began with the gun pitched 90 degrees.)
+    static unsigned calHeld = 0;
+    enum { CH_RTRIG = 1, CH_A = 2, CH_B = 4, CH_X = 8, CH_Y = 16, CH_RCLICK = 32, CH_LCLICK = 64 };
     bool f12now = (GetAsyncKeyState(g_cfg.calibKey) & 0x8000) != 0;
     if ((f12now && !f12) || g_calibToggleReq) {
         g_calibToggleReq = false;
         g_calib = !g_calib;
         ReleaseAll(); g_moveX = g_moveY = 0;
+        calHeld = (eRTrig.down ? CH_RTRIG : 0) | (eA.down ? CH_A : 0) | (eB.down ? CH_B : 0) | (eX.down ? CH_X : 0) |
+                  (eY.down ? CH_Y : 0) | (eRClick.down ? CH_RCLICK : 0) | (eLClick.down ? CH_LCLICK : 0);
         if (g_calib) Log("Weapon calibration ON for '%s' - right stick: forward/right, left stick: up / yaw, A/B: pitch, X/Y: roll; "
-                         "quick 90 deg turns: right stick click = yaw, left stick click = roll, right trigger = pitch; hold left grip + right stick = size. F12 saves.", g_weaponName);
+                         "quick 90 deg turns: right stick click = yaw, left stick click = roll, right trigger = pitch; hold left grip + right stick = size. F12 saves.%s",
+                         g_weaponName, calHeld ? " (buttons held as it started wait to be let go)" : "");
         else if (g_weaponName[0]) SaveWeaponCfg(GetWeaponCfg(g_weaponName));
     }
     f12 = f12now;
     if (g_calib) {
+        auto live = [](unsigned bit, bool down) { if (!down) calHeld &= ~bit; return down && !(calHeld & bit); };
+        const bool bA = live(CH_A, eA.down), bB = live(CH_B, eB.down), bX = live(CH_X, eX.down), bY = live(CH_Y, eY.down);
+        const bool rTrig = live(CH_RTRIG, eRTrig.down) && eRTrig.pressed;
+        const bool rClick = live(CH_RCLICK, eRClick.down) && eRClick.pressed, lClick = live(CH_LCLICK, eLClick.down) && eLClick.pressed;
         if (g_weaponName[0]) {
             WeaponCfg* w = GetWeaponCfg(g_weaponName);
             auto dz = [](float v) { return fabsf(v) < 0.2f ? 0.0f : v; };
@@ -1645,11 +1689,11 @@ void Motion_PumpInput(void* engine, void* viewport)
             } else { w->gx += dz(ry) * 8.0f * dt;  w->gy += dz(rx) * 8.0f * dt; }
             w->gz += dz(ly) * 8.0f * dt;
             w->yaw += dz(lx) * 20.0f * dt;
-            if (eA.down) w->pitch += 20.0f * dt; if (eB.down) w->pitch -= 20.0f * dt;
-            if (eX.down) w->roll  += 20.0f * dt; if (eY.down) w->roll  -= 20.0f * dt;
-            if (eRClick.pressed) { w->yaw  += 90.0f; if (w->yaw  >= 360) w->yaw  -= 360; Log("Calibration: yaw %.0f", w->yaw); }
-            if (eLClick.pressed) { w->roll += 90.0f; if (w->roll >= 360) w->roll -= 360; Log("Calibration: roll %.0f", w->roll); }
-            if (eRTrig.pressed)  { w->pitch += 90.0f; if (w->pitch >= 360) w->pitch -= 360; Log("Calibration: pitch %.0f", w->pitch); }
+            if (bA) w->pitch += 20.0f * dt; if (bB) w->pitch -= 20.0f * dt;
+            if (bX) w->roll  += 20.0f * dt; if (bY) w->roll  -= 20.0f * dt;
+            if (rClick) { w->yaw  += 90.0f; if (w->yaw  >= 360) w->yaw  -= 360; Log("Calibration: yaw %.0f", w->yaw); }
+            if (lClick) { w->roll += 90.0f; if (w->roll >= 360) w->roll -= 360; Log("Calibration: roll %.0f", w->roll); }
+            if (rTrig)  { w->pitch += 90.0f; if (w->pitch >= 360) w->pitch -= 360; Log("Calibration: pitch %.0f", w->pitch); }
         }
         return;
     }
@@ -2452,8 +2496,9 @@ static uint8_t LeftTargetType(void* pc)
 static void UpdateLeftCrosshair(void* pc, int offRot)
 {
     FVector none = { 0, 0, 0 };
-    if (!g_cfg.crosshair || !g_haveEye || !DualActive() || g_scriptedNow) { VR_SetReticle2(false, none, 0); return; }
-    V3 Fw = ToWorldDir(g_hand[0].aim.F);
+    V3 F, R, U;                                             // (down the left pistol's barrel, as it's turned in your hand)
+    if (!g_cfg.crosshair || !g_haveEye || !DualActive() || g_scriptedNow || !LeftAimAxes(F, R, U)) { VR_SetReticle2(false, none, 0); return; }
+    V3 Fw = ToWorldDir(F);
     V3 muzzle;
     if (!DrawnMuzzle(0, muzzle)) muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
     FRotator* r = (FRotator*)((uint8_t*)pc + offRot);
@@ -2596,6 +2641,12 @@ float Motion_BodySteerYaw()
     else if (back && a < 80.0f * kDeg) back = false;
     return g_moveRoomYaw + g_bodyYaw + (back ? kPi : 0.0f);
 }
+// Your first shots, logged against the gun you see (Motion_ShotSpawned, below): kShotLogs in all, three of each gun's.
+void UE2_ShotWatch(void* pawn);
+static const int kShotLogs = 12;
+static int  g_shotLogs = 0;
+static bool g_leftFiring = false;                    // the second pistol's shot, fired by RCVR: its muzzle, not the gun hand's
+static void ShotLookFollow();
 static void PlayerTickPost(void* pc)
 {
     int offLoc, offRot;
@@ -2606,6 +2657,8 @@ static void PlayerTickPost(void* pc)
     FRotator aim;
     bool turret = Turret_Active();
     if (!ScriptedNow(pc) && !turret && AimRotation(aim)) *(FRotator*)((uint8_t*)pc + offRot) = aim;
+    UE2_ShotWatch(!turret && g_shotLogs < kShotLogs ? g_viewActor : nullptr);   // (your first shots: where they start)
+    ShotLookFollow();
     BodySteer(pc);
     Turret_AfterGameTick();
     if (turret) Turret_Crosshair(pc);                  // (the crosshair where the turret's shots go)
@@ -2633,10 +2686,9 @@ static void TrimAxes(const WeaponCfg* w, float ms, V3& F, V3& R, V3& U)
 static bool GunWorldHand(WeaponCfg* w, int hand, V3& Fw, V3& Rw, V3& Uw, V3& origin)
 {
     V3 F, R, U;
-    if (hand == 1) { if (!GunAxes(F, R, U)) return false; }
-    else { if (!g_hand[0].aim.valid || !g_hand[0].grip.valid) return false; F = g_hand[0].aim.F; R = g_hand[0].aim.R; U = g_hand[0].aim.U; }
+    if (hand != 1 && !g_hand[0].grip.valid) return false;
+    if (!GunFrameAxes(w, hand, true, F, R, U)) return false;      // (the hand's axes turned by the gun's own trims)
     float ms = hand == 1 ? 1.0f : -1.0f;
-    TrimAxes(w, ms, F, R, U);
     Fw = ToWorldDir(F); Rw = ToWorldDir(R); Uw = ToWorldDir(U);
     V3 handPos = ToWorldPos(g_hand[hand].grip.pos);
     // The mesh origin sits away from the grip by the grip offset (mesh space: forward, right, up),
@@ -2981,6 +3033,8 @@ static int ExactGrip(const WeaponCfg* w)
 }
 
 static WeaponCfg* HeldCfg() { return (g_weaponName[0] && strncmp(g_weaponName, "3P.", 3) == 0) ? GetWeaponCfg(g_weaponName) : nullptr; }
+// The gun drawn in your hand - its third-person model, or the game's first-person gun: whose calibration places it.
+static WeaponCfg* DrawnCfg() { return g_weaponName[0] ? GetWeaponCfg(g_weaponName) : nullptr; }
 
 // The middle of a gun's muzzle, from its model: its front - the furthest point along the barrel with a few vertices
 // within a couple of units behind it (the heavy repeater has a lone spike 38 units past its barrel) - and the middle of
@@ -3049,6 +3103,121 @@ static bool DrawnMuzzle(int hand, V3& out)
     if (!(k > 0.0f) || k > 50.0f) return false;
     out = add(gO, add(add(mul(gF, (f + 1.0f) * k), mul(gR, r * k)), mul(gU, u * k)));
     return true;
+}
+// How the game draws a gun's bolt (the first shot of each gun's): its speed, whether it's one of the engine's laser
+// bolts, its own look, and the effect it carries (Projectile.ProjectileEffect, spawned as its ParticleFX) - where that
+// sits and how far its streak reaches. In VR the streak's tail shows behind the gun for a frame or two as it's fired:
+// what's logged here is what it takes to start it at the muzzle instead.
+static struct { void* proj; double t0; V3 at, dir; char cls[64]; } g_shotFx = {};
+static int OffIn(const char* c, const char* n) { int o = UE2_PropOffsetIn(c, n); return (o >= 0x28 && o < 0x2000) ? o : -1; }
+static void ShotLook(void* proj, const char* cls, V3 at, V3 dir)
+{
+    static bool init = false; static int oSpeed, oEffect, oDrawType, oMesh, oScale, oScale3D, oBolt = -1; static uint32_t mBolt = 0;
+    if (!init) {
+        init = true;
+        oSpeed = OffIn("Projectile", "Speed"); oEffect = OffIn("Projectile", "ProjectileEffect");
+        oDrawType = OffIn("Actor", "DrawType"); oMesh = OffIn("Actor", "StaticMesh"); oScale = OffIn("Actor", "DrawScale"); oScale3D = OffIn("Actor", "DrawScale3D");
+        int o; uint32_t m; if (UE2_BoolProp("Projectile", "bLaserBolt", o, m)) { oBolt = o; mBolt = m; }
+    }
+    auto rd = [&](int o, int n) { return o >= 0 && !IsBadReadPtr((uint8_t*)proj + o, n); };
+    float speed = rd(oSpeed, 4) ? *(float*)((uint8_t*)proj + oSpeed) : -1.0f;
+    bool bolt = rd(oBolt, 4) && (*(uint32_t*)((uint8_t*)proj + oBolt) & mBolt) != 0;
+    void* fxCls = rd(oEffect, 4) ? *(void**)((uint8_t*)proj + oEffect) : nullptr;
+    int drawType = rd(oDrawType, 1) ? *((uint8_t*)proj + oDrawType) : -1;
+    void* mesh = rd(oMesh, 4) ? *(void**)((uint8_t*)proj + oMesh) : nullptr;
+    float scale = rd(oScale, 4) ? *(float*)((uint8_t*)proj + oScale) : 0.0f;
+    FVector s3 = rd(oScale3D, 12) ? *(FVector*)((uint8_t*)proj + oScale3D) : FVector{ 0, 0, 0 };
+    const char* fxName = fxCls && UE2_IsLive(fxCls) ? UE2_ObjName(fxCls) : nullptr;
+    const char* meshName = mesh && UE2_IsLive(mesh) ? UE2_ObjName(mesh) : nullptr;
+    Log("Shots: '%s' - speed %.0f units/s (%.0f a frame at 90 Hz)%s, drawn as type %d%s%s, size %.2f (%.2f x %.2f x %.2f), its effect %s",
+        cls, speed, speed / 90.0f, bolt ? ", one of the engine's laser bolts" : "", drawType, meshName ? " with " : "", meshName ? meshName : "",
+        scale, s3.X, s3.Y, s3.Z, fxName ? fxName : "none");
+    g_shotFx.proj = proj; g_shotFx.t0 = NowSec(); g_shotFx.at = at; g_shotFx.dir = dir;
+    snprintf(g_shotFx.cls, sizeof(g_shotFx.cls), "%s", cls);
+}
+// ...a tick or more later: its effect, once the game has spawned it (each tick until then, for up to a second)
+static void ShotLookFollow()
+{
+    if (!g_shotFx.proj) return;
+    void* proj = g_shotFx.proj;
+    char pc[96] = "";                                              // (still that bolt - not another object in its place)
+    if (NowSec() - g_shotFx.t0 > 1.0 || !UE2_IsLive(proj) || !UE2_ClassName(proj, pc, sizeof(pc)) || strcmp(pc, g_shotFx.cls) != 0) {
+        Log("Shots: '%s' - gone before its effect could be looked at", g_shotFx.cls); g_shotFx.proj = nullptr; return;
+    }
+    static bool init = false; static int oFX, oEmitters, oSize, oDir, oOffset, oMax, oMeshE, oBeam;
+    if (!init) {
+        init = true;
+        oFX = OffIn("Projectile", "ParticleFX"); oEmitters = OffIn("Emitter", "Emitters");
+        oSize = OffIn("ParticleEmitter", "StartSizeRange"); oDir = OffIn("ParticleEmitter", "UseDirectionAs");
+        oOffset = OffIn("ParticleEmitter", "StartLocationOffset"); oMax = OffIn("ParticleEmitter", "MaxParticles");
+        oMeshE = OffIn("MeshEmitter", "StaticMesh"); oBeam = OffIn("BeamEmitter", "BeamDistanceRange");
+    }
+    if (oFX < 0 || IsBadReadPtr((uint8_t*)proj + oFX, 4)) { Log("Shots: '%s' - Projectile.ParticleFX not found", g_shotFx.cls); g_shotFx.proj = nullptr; return; }
+    void* fx = *(void**)((uint8_t*)proj + oFX);
+    if (!fx) return;                                               // (not spawned yet)
+    g_shotFx.proj = nullptr;
+    if (!UE2_IsLive(fx)) return;
+    int offLoc, offRot;
+    char fc[96] = "?"; UE2_ClassName(fx, fc, sizeof(fc));
+    V3 pl = g_shotFx.at, el = g_shotFx.at;
+    if (UE2_ActorOffsets(offLoc, offRot) && !IsBadReadPtr((uint8_t*)proj + offLoc, 12) && !IsBadReadPtr((uint8_t*)fx + offLoc, 12)) {
+        const FVector& a = *(const FVector*)((uint8_t*)proj + offLoc); const FVector& b = *(const FVector*)((uint8_t*)fx + offLoc);
+        pl = v3(a.X, a.Y, a.Z); el = v3(b.X, b.Y, b.Z);
+    }
+    Log("Shots: '%s' - after %.0f ms it's %.0f units on; its effect %s sits %+.1f units along its flight from it",
+        g_shotFx.cls, (NowSec() - g_shotFx.t0) * 1000.0, len(sub(pl, g_shotFx.at)), fc, dot(sub(el, pl), g_shotFx.dir));
+    if (oEmitters < 0 || IsBadReadPtr((uint8_t*)fx + oEmitters, 8)) return;
+    void** data = *(void***)((uint8_t*)fx + oEmitters);
+    int n = *(int*)((uint8_t*)fx + oEmitters + 4);
+    if (!data || n <= 0 || n > 32 || IsBadReadPtr(data, n * 4)) return;
+    for (int i = 0; i < n && i < 6; ++i) {
+        uint8_t* e = (uint8_t*)data[i];
+        if (!e || !UE2_IsLive(e)) continue;
+        char ec[96] = "?"; UE2_ClassName(e, ec, sizeof(ec));
+        auto ok = [&](int o, int sz) { return o >= 0 && !IsBadReadPtr(e + o, sz); };
+        const float* sr = ok(oSize, 24) ? (const float*)(e + oSize) : nullptr;
+        const float* lo = ok(oOffset, 12) ? (const float*)(e + oOffset) : nullptr;
+        void* em = (strstr(ec, "Mesh") && ok(oMeshE, 4)) ? *(void**)(e + oMeshE) : nullptr;
+        const float* br = (strstr(ec, "Beam") && ok(oBeam, 8)) ? (const float*)(e + oBeam) : nullptr;
+        char extra[160] = "";
+        if (em && UE2_IsLive(em)) snprintf(extra, sizeof(extra), ", mesh %s", UE2_ObjName(em));
+        else if (br) snprintf(extra, sizeof(extra), ", beam %.0f..%.0f long", br[0], br[1]);
+        Log("Shots:   its emitter %d: %s - size x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f, direction as %d, start offset (%.1f, %.1f, %.1f), up to %d at once%s",
+            i, ec, sr ? sr[0] : 0.0f, sr ? sr[1] : 0.0f, sr ? sr[2] : 0.0f, sr ? sr[3] : 0.0f, sr ? sr[4] : 0.0f, sr ? sr[5] : 0.0f,
+            ok(oDir, 1) ? (int)e[oDir] : -1, lo ? lo[0] : 0.0f, lo ? lo[1] : 0.0f, lo ? lo[2] : 0.0f, ok(oMax, 4) ? *(int*)(e + oMax) : -1, extra);
+    }
+}
+// A projectile your pawn just fired (ue2.cpp: its PreBeginPlay): where it starts against the muzzle of the gun you see
+// (DrawnMuzzle - where RCVR has the shots leave), and which way it flies against that gun's barrel as it's drawn. The
+// first three of each gun's, twelve in all. A shot that starts behind the muzzle, or flies off the barrel, shows here.
+void Motion_ShotSpawned(void* proj, const char* cls)
+{
+    if (g_shotLogs >= kShotLogs || !proj || !cls) return;
+    static char seen[8][64]; static int seenN[8]; static int nSeen = 0;
+    int k = -1;
+    for (int i = 0; i < nSeen; ++i) if (!strcmp(seen[i], cls)) { k = i; break; }
+    if (k < 0) { if (nSeen >= 8) return; k = nSeen++; snprintf(seen[k], sizeof(seen[k]), "%s", cls); seenN[k] = 0; }
+    if (seenN[k] >= 3) return;
+    int offLoc, offRot;
+    if (!g_haveEye || !UE2_ActorOffsets(offLoc, offRot) || IsBadReadPtr((uint8_t*)proj + offLoc, 12) ||
+        IsBadReadPtr((uint8_t*)proj + offRot, 12)) return;
+    WeaponCfg* w = DrawnCfg();
+    const int hand = g_leftFiring ? 0 : 1;
+    V3 gF, gR, gU, gO, muzzle;
+    if (!w || !GunWorldHand(w, hand, gF, gR, gU, gO)) return;
+    const bool onModel = DrawnMuzzle(hand, muzzle);
+    if (!onModel) muzzle = add(ToWorldPos(g_hand[hand].grip.pos), mul(gF, MuzzleFwd()));
+    const FVector L = *(const FVector*)((uint8_t*)proj + offLoc);
+    const FRotator Rr = *(const FRotator*)((uint8_t*)proj + offRot);
+    const V3 d = sub(v3(L.X, L.Y, L.Z), muzzle);
+    const float p = Rr.Pitch * kRotToRad, y = Rr.Yaw * kRotToRad;
+    const V3 dir = v3(cosf(p) * cosf(y), cosf(p) * sinf(y), sinf(p));
+    const float off = acosf(fmaxf(-1.0f, fminf(1.0f, dot(dir, gF)))) / kDeg, along = dot(d, gF);
+    ++seenN[k]; ++g_shotLogs;
+    Log("Shots: %s'%s' started %.1f units %s the muzzle of the gun you see (%+.1f right, %+.1f up of its barrel line) and "
+        "flies %.1f deg off its barrel%s", hand == 0 ? "the left pistol's " : "", cls, fabsf(along), along >= 0.0f ? "in front of" : "behind",
+        dot(d, gR), dot(d, gU), off, onModel ? "" : " (no model to find its muzzle on: MuzzleForward in front of your hand)");
+    if (seenN[k] == 1) ShotLook(proj, cls, v3(L.X, L.Y, L.Z), dir);   // (the first of each gun's: how the game draws its bolt)
 }
 static bool LeftHandleVec(WeaponCfg* w, V3& hv)
 {
@@ -3716,7 +3885,9 @@ static void DualUpdate(float dt)
     if (st && *st && !StrHasI(st, "idle") && !StrHasI(st, "fire")) return;
     if (g_leftCharge < 1.0f) { if (eLTrig.pressed) Buzz(0, 600, 0.02); return; }
 
-    V3 Fw = ToWorldDir(g_hand[0].aim.F);
+    V3 lF, lR, lU;                                          // (down the left pistol's barrel, as it's turned in your hand)
+    if (!LeftAimAxes(lF, lR, lU)) return;
+    V3 Fw = ToWorldDir(lF);
     V3 muzzle = add(ToWorldPos(g_hand[0].grip.pos), mul(Fw, MuzzleFwd()));
     if (!DrawnMuzzle(0, muzzle)) {   // from the end of the barrel you see (its middle; else the model's box)
         WeaponCfg* w = GetWeaponCfg(g_weaponName);
@@ -3735,7 +3906,9 @@ static void DualUpdate(float dt)
     float* gameCharge = (float*)((uint8_t*)ammo + g_offCharge);
     float saved = *gameCharge;
     *gameCharge = mx;
+    g_leftFiring = true;                                     // (its shot measured against the left pistol's muzzle)
     bool ok = UE2_CallFunction(ammo, "DoFire", &parms);
+    g_leftFiring = false;
     *gameCharge = saved;
     if (g_offFireSound > 0) {
         void* snd = *(void**)((uint8_t*)g_weaponActor + g_offFireSound);
@@ -4776,10 +4949,11 @@ static bool BraceSqueezeAt(V3 p)
 static bool NearGunFront(V3 p)
 {
     Hand& rh = g_hand[1];
-    if (!rh.aim.valid) return false;
+    V3 F, R, U;                                      // (along the gun's barrel as your gun hand holds it)
+    if (!rh.aim.valid || !GunFrameAxes(DrawnCfg(), 1, false, F, R, U)) return false;
     V3 rel = sub(p, rh.grip.pos);
-    float along = dot(rel, rh.aim.F);
-    float perp = len(sub(rel, mul(rh.aim.F, along)));
+    float along = dot(rel, F);
+    float perp = len(sub(rel, mul(F, along)));
     return g_cfg.twoHanded && along > 0.05f && along < 0.72f && perp < 0.17f + 0.10f * along;   // UpdateTwoHand's cone, a bit wider
 }
 
@@ -6791,12 +6965,7 @@ static bool HolsterPose(int s, void* weapon, int hand, V3& P, V3& F, V3& R, V3& 
 // The gun's frame in your hand (tracking space): grip point and axes, with the weapon's calibration trims.
 static bool GunTrackFrame(WeaponCfg* w, int hand, V3& P, V3& F, V3& R, V3& U)
 {
-    if (hand == 1) { if (!GunAxes(F, R, U)) return false; }
-    else { if (!g_hand[0].aim.valid) return false; F = g_hand[0].aim.F; R = g_hand[0].aim.R; U = g_hand[0].aim.U; }
-    float ms = hand == 1 ? 1.0f : -1.0f;
-    if (w->yaw)   { F = RotAxis(F, U, ms * w->yaw * kDeg);   R = RotAxis(R, U, ms * w->yaw * kDeg); }
-    if (w->pitch) { F = RotAxis(F, R, w->pitch * kDeg); U = RotAxis(U, R, w->pitch * kDeg); }
-    if (w->roll)  { R = RotAxis(R, F, ms * w->roll * kDeg);  U = RotAxis(U, F, ms * w->roll * kDeg); }
+    if (!GunFrameAxes(w, hand, true, F, R, U)) return false;
     if (!g_hand[hand].grip.valid) return false;
     P = g_hand[hand].grip.pos;
     return true;
@@ -7302,10 +7471,7 @@ static bool GunFrameT(V3& O, V3& X, V3& Y, V3& Z)
     WeaponCfg* w = GetWeaponCfg(g_weaponName);
     if (!w->haveBox || ExactGrip(w) != 0 || !g_hand[1].grip.valid) return false;
     V3 F, R, U;
-    if (!GunAxes(F, R, U)) return false;
-    if (w->yaw)   { F = RotAxis(F, U, w->yaw * kDeg);   R = RotAxis(R, U, w->yaw * kDeg); }
-    if (w->pitch) { F = RotAxis(F, R, w->pitch * kDeg); U = RotAxis(U, R, w->pitch * kDeg); }
-    if (w->roll)  { R = RotAxis(R, F, w->roll * kDeg);  U = RotAxis(U, F, w->roll * kDeg); }
+    if (!GunFrameAxes(w, 1, true, F, R, U)) return false;
     float ax = w->gx, ay = w->gy, az = w->gz, hA, hU;
     if (GunHandle(w, hA, hU)) { float k = w->scale * g_gameDS; ax += hA * k; az += hU * k; }
     O = sub(g_hand[1].grip.pos, mul(add(add(mul(F, ax), mul(R, ay)), mul(U, az)), 1.0f / g_cfg.worldScale));

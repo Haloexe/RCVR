@@ -284,6 +284,16 @@ void UE2_TurretWatch(void* pawn)
     g_tuShotPawn = (g_nmPreBegin >= 0 && g_offInstig > 0) ? pawn : nullptr;
 }
 unsigned UE2_TurretShots() { return g_tuShots; }
+// Your own shots: each projectile your pawn fires (its PreBeginPlay, with your pawn as its Instigator) - the first few are
+// logged against the muzzle of the gun you see (motion.cpp Motion_ShotSpawned). Off the rest of the time.
+void Motion_ShotSpawned(void* proj, const char* cls);
+static void* volatile g_shotPawn = nullptr;
+void UE2_ShotWatch(void* pawn)
+{
+    if (pawn && g_nmPreBegin < 0 && pFNameCtor) pFNameCtor(&g_nmPreBegin, nullptr, "PreBeginPlay", 1);
+    if (pawn && g_offInstig == -2) { g_offInstig = UE2_PropOffsetIn("Actor", "Instigator"); if (g_offInstig < 0x30 || g_offInstig > 0x1000) g_offInstig = -1; }
+    g_shotPawn = (g_nmPreBegin >= 0 && g_offInstig > 0) ? pawn : nullptr;
+}
 
 // Explosions (motion.cpp Motion_Explosion: felt in your hands, by how near they are): each actor the game spawns whose
 // class is an explosion's effect - the game's are Emitters named ...Explo... (Explosion_Med, Grenade_ThermDet_Explo_Ground,
@@ -334,6 +344,12 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
         !IsBadReadPtr((uint8_t*)self + g_offInstig, 4) && *(void**)((uint8_t*)self + g_offInstig) == g_tuShotPawn) {
         char cn[96] = "";
         if (UE2_ClassName(self, cn, sizeof(cn)) && strstr(cn, "Proj")) ++g_tuShots;
+    }
+    if (g_shotPawn && func && self && *(int*)((uint8_t*)func + 0x20) == g_nmPreBegin &&
+        !IsBadReadPtr((uint8_t*)self + g_offInstig, 4) && *(void**)((uint8_t*)self + g_offInstig) == g_shotPawn) {
+        char cn[96] = "";                                          // (a gun's shot - not a grenade or mine you throw)
+        if (UE2_ClassName(self, cn, sizeof(cn)) && strstr(cn, "Proj") && !strstr(cn, "Grenade") && !strstr(cn, "FlashBang") && !strstr(cn, "Mine"))
+            Motion_ShotSpawned(self, cn);
     }
     if (g_capOn && func && !g_capObj && self) {
         int n = *(int*)((uint8_t*)func + 0x20);                   // UObject::Name

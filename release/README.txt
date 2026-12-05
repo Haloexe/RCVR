@@ -213,8 +213,11 @@ name in it - look a log over before posting it publicly.
   visor looks doubled, turn off "Game's helmet visor" in the RCVR menu
   (VIEW): the HUD is then drawn flat in the middle of your view, whatever
   the option.
-- A gun sits wrong in your hand: press F12, move it with the sticks, and
-  press F12 again to save it for that gun.
+- A gun sits wrong in your hand: press F12 (or "Calibrate held gun" in the
+  RCVR menu, WEAPONS), move and turn it with the sticks, and press F12 again
+  to save it for that gun. Since v150 your aim turns with it: the gun shoots
+  where its barrel points ("Aim follows the gun's angle" in the same part of
+  the menu).
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.
