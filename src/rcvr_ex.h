@@ -124,6 +124,9 @@ struct RcvrVbb {
     DWORD wantResetAt = 0;                //   resets - or for 2 s at most (GetTickCount when it was first told)
     D3DVIEWPORT9 gameVp = {}, setVp = {}; // the game's last viewport on the picture, and the one set for it
     volatile LONG unscaled = 0;           // copies into it from system memory, which can't be scaled (logged)
+    volatile LONG scaledRTs = 0;          // the game's own render targets made bigger too (RcvrScaledSize; logged)
+    volatile LONG staleRTs = 0;           //   ...and ones made at an earlier size still drawn into (logged)
+    UINT lastGw = 0, lastGh = 0, lastW = 0, lastH = 0;   // the last one: the size the game asked for, and the size made
 };
 extern RcvrVbb g_rcvrVbb;
 inline bool RcvrVbbOn() { return g_rcvrVbb.bb != nullptr; }
@@ -155,13 +158,62 @@ inline RECT RcvrVbbScaleRect(const RECT& r)
     o.top  = RcvrVbbScaleI(r.top, g_rcvrVbb.sy, g_rcvrVbb.h);    o.bottom = RcvrVbbScaleI(r.bottom, g_rcvrVbb.sy, g_rcvrVbb.h);
     return o;
 }
-// The device's current render target is the picture.
+// ---- The game's own render targets at its back buffer's size, and its frame effects' smaller ones (1/2 .. 1/16 of it):
+// with Headset resolution on they're made bigger by as much as the picture is. With the game's frame effects on, it draws
+// the world into one of them off the screen and puts that back on the screen afterwards (UFrameFX's WorkingTarget):
+// made at the game's size, the world in the headset was only as sharp as the window, stretched - while the HUD, drawn
+// straight onto the picture, was sharp. The game still sees the size it asked for (a mark on the surface and its texture
+// holds it), and d3d8to9 scales what it does in their pixels as it does on the picture.
+static const GUID kRcvrScaledGuid = { 0x7c2b9e41, 0x5d3a, 0x4c6f, { 0x8e, 0x12, 0x52, 0x43, 0x56, 0x52, 0x53, 0x54 } };
+struct RcvrScaledMark { UINT gw, gh, w, h; };     // the size the game asked for, the size made
+// The game's w x h one of those? Then the size to make it (sw x sh).
+inline bool RcvrScaledSize(UINT w, UINT h, UINT& sw, UINT& sh)
+{
+    if (!g_rcvrVbb.bb || !g_rcvrVbb.gw || !g_rcvrVbb.gh) return false;
+    for (int k = 0; k <= 4; ++k) {                         // (the engine's floor(size x 1/2^k))
+        const UINT fw = g_rcvrVbb.gw >> k, fh = g_rcvrVbb.gh >> k;
+        if (fw < 16 || fh < 16) break;
+        if (w != fw || h != fh) continue;
+        sw = (UINT)((float)w * g_rcvrVbb.sx + 0.5f); sh = (UINT)((float)h * g_rcvrVbb.sy + 0.5f);
+        if (sw > g_rcvrVbb.w) sw = g_rcvrVbb.w;
+        if (sh > g_rcvrVbb.h) sh = g_rcvrVbb.h;
+        return sw > w || sh > h;
+    }
+    return false;
+}
+inline void RcvrMarkScaled(IDirect3DResource9* r, UINT gw, UINT gh, UINT w, UINT h)
+{
+    if (!r) return;
+    RcvrScaledMark m = { gw, gh, w, h };
+    r->SetPrivateData(kRcvrScaledGuid, &m, sizeof(m), 0);
+}
+inline bool RcvrScaledMarkOf(IDirect3DResource9* r, RcvrScaledMark& m)
+{
+    DWORD n = sizeof(m);
+    return r && SUCCEEDED(r->GetPrivateData(kRcvrScaledGuid, &m, &n)) && n == sizeof(m);
+}
+// A surface the game draws into in its own pixels, bigger than it thinks: the picture, its depth buffer, or one of those
+// made at the picture's scale now (one made at an earlier scale - kept through a device reset - isn't: counted, logged).
+// *gw x *gh: the size the game sees.
+inline bool RcvrScaledSurface(IDirect3DSurface9* s, UINT* gw = nullptr, UINT* gh = nullptr)
+{
+    if (!s || !g_rcvrVbb.bb) return false;
+    if (s == g_rcvrVbb.bb || s == g_rcvrVbb.ds) { if (gw) *gw = g_rcvrVbb.gw; if (gh) *gh = g_rcvrVbb.gh; return true; }
+    RcvrScaledMark m;
+    if (!RcvrScaledMarkOf(s, m)) return false;
+    UINT sw = 0, sh = 0;
+    if (!RcvrScaledSize(m.gw, m.gh, sw, sh) || sw != m.w || sh != m.h) { InterlockedIncrement(&g_rcvrVbb.staleRTs); return false; }
+    if (gw) *gw = m.gw;
+    if (gh) *gh = m.gh;
+    return true;
+}
+// The device's current render target is the picture, or one of those.
 inline bool RcvrVbbIsTarget(IDirect3DDevice9* dev)
 {
     if (!g_rcvrVbb.bb || !dev) return false;
     IDirect3DSurface9* rt = nullptr;
     if (FAILED(dev->GetRenderTarget(0, &rt)) || !rt) return false;
-    const bool on = rt == g_rcvrVbb.bb;
+    const bool on = RcvrScaledSurface(rt);
     rt->Release();
     return on;
 }

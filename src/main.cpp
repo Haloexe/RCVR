@@ -1515,6 +1515,25 @@ static void VbbWatch()
         Log("Headset resolution: the game copied a picture from memory into its back buffer (%ld so far) - it can't be scaled, "
             "so it shows at the game's size in the top left corner", (long)unscaledSeen);
     }
+    static LONG scaledSeen = 0, staleSeen = 0;            // (the game's own render targets made bigger: rcvr_ex.h)
+    static int scaledLogs = 0, staleLogs = 0;
+    if (g_rcvrVbb.scaledRTs != scaledSeen) {
+        scaledSeen = g_rcvrVbb.scaledRTs;
+        if (scaledLogs < 6) {
+            ++scaledLogs;
+            Log("Headset resolution: the game's own render targets made bigger with the picture too (%ld so far; the last %ux%u for "
+                "the %ux%u it asked for) - with its frame effects on it draws the world into one, off the screen", (long)scaledSeen,
+                g_rcvrVbb.lastW, g_rcvrVbb.lastH, g_rcvrVbb.lastGw, g_rcvrVbb.lastGh);
+        }
+    }
+    if (g_rcvrVbb.staleRTs != staleSeen) {
+        staleSeen = g_rcvrVbb.staleRTs;
+        if (staleLogs < 3) {
+            ++staleLogs;
+            Log("Headset resolution: one of the game's own render targets is at the game's size or an earlier one (it couldn't be "
+                "made bigger, or it's from before the size changed) - what the game draws into it is at that size");
+        }
+    }
     if (g_vbbAwaiting && !g_rcvrVbb.wantReset) {             // (d3d8to9 stopped asking after 2 s: the game didn't reset)
         g_vbbAwaiting = false;
         g_vbbMissed = true;

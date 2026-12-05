@@ -375,6 +375,20 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CreateTexture(UINT Width, UINT Height
 
 	*ppTexture = nullptr;
 
+	// RCVR: one of the game's own render targets at its back buffer's size (or 1/2 .. 1/16 of it) is made as many times
+	// bigger as the Headset resolution picture (rcvr_ex.h RcvrScaledSize); the game still sees the size it asked for
+	UINT RcvrW = 0, RcvrH = 0;
+	const bool RcvrFits = (Usage & D3DUSAGE_RENDERTARGET) != 0 && Pool == D3DPOOL_DEFAULT && RcvrScaledSize(Width, Height, RcvrW, RcvrH);
+	const bool RcvrScaled = RcvrFits && Levels == 1;
+	if (RcvrFits && !RcvrScaled)
+		InterlockedIncrement(&g_rcvrVbb.staleRTs);   // (with mip levels of its own: left at the game's size - logged)
+	const UINT GameWidth = Width, GameHeight = Height;
+	if (RcvrScaled)
+	{
+		Width = RcvrW;
+		Height = RcvrH;
+	}
+
 	if (Pool == D3DPOOL_DEFAULT)
 	{
 		D3DDEVICE_CREATION_PARAMETERS CreationParams;
@@ -420,7 +434,26 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CreateTexture(UINT Width, UINT Height
 		return D3D_OK;
 	}
 
-	const HRESULT hr = ProxyInterface->CreateTexture(Width, Height, Levels, Usage, Format, Pool, &TextureInterface, nullptr);
+	HRESULT hr = ProxyInterface->CreateTexture(Width, Height, Levels, Usage, Format, Pool, &TextureInterface, nullptr);
+	if (FAILED(hr) && RcvrScaled)
+	{
+		// RCVR: not at the bigger size (out of video memory?) - at the game's
+		hr = ProxyInterface->CreateTexture(GameWidth, GameHeight, Levels, Usage, Format, Pool, &TextureInterface, nullptr);
+		if (SUCCEEDED(hr))
+			InterlockedIncrement(&g_rcvrVbb.staleRTs);
+	}
+	else if (SUCCEEDED(hr) && RcvrScaled)
+	{
+		RcvrMarkScaled(TextureInterface, GameWidth, GameHeight, Width, Height);
+		IDirect3DSurface9 *Level0 = nullptr;
+		if (SUCCEEDED(TextureInterface->GetSurfaceLevel(0, &Level0)) && Level0 != nullptr)
+		{
+			RcvrMarkScaled(Level0, GameWidth, GameHeight, Width, Height);
+			Level0->Release();
+		}
+		g_rcvrVbb.lastGw = GameWidth; g_rcvrVbb.lastGh = GameHeight; g_rcvrVbb.lastW = Width; g_rcvrVbb.lastH = Height;
+		InterlockedIncrement(&g_rcvrVbb.scaledRTs);
+	}
 	if (FAILED(hr))
 		return hr;
 
@@ -605,7 +638,21 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CreateRenderTarget(UINT Width, UINT H
 
 	IDirect3DSurface9 *SurfaceInterface = nullptr;
 
-	const HRESULT hr = ProxyInterface->CreateRenderTarget(Width, Height, Format, MultiSample, 0, Lockable, &SurfaceInterface, nullptr);
+	// RCVR: at the game's back buffer's size (or 1/2 .. 1/16 of it), made as many times bigger as the Headset resolution
+	// picture (rcvr_ex.h RcvrScaledSize)
+	UINT RcvrW = 0, RcvrH = 0;
+	HRESULT hr = D3DERR_INVALIDCALL;
+	if (!Lockable && RcvrScaledSize(Width, Height, RcvrW, RcvrH))
+	{
+		hr = ProxyInterface->CreateRenderTarget(RcvrW, RcvrH, Format, MultiSample, 0, Lockable, &SurfaceInterface, nullptr);
+		if (SUCCEEDED(hr))
+		{
+			RcvrMarkScaled(SurfaceInterface, Width, Height, RcvrW, RcvrH);
+			InterlockedIncrement(&g_rcvrVbb.scaledRTs);
+		}
+	}
+	if (FAILED(hr))
+		hr = ProxyInterface->CreateRenderTarget(Width, Height, Format, MultiSample, 0, Lockable, &SurfaceInterface, nullptr);
 	if (FAILED(hr))
 		return hr;
 
@@ -625,7 +672,18 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CreateDepthStencilSurface(UINT Width,
 
 	IDirect3DSurface9 *SurfaceInterface = nullptr;
 
-	const HRESULT hr = ProxyInterface->CreateDepthStencilSurface(Width, Height, Format, MultiSample, 0, ZBufferDiscarding, &SurfaceInterface, nullptr);
+	// RCVR: the depth buffer of one of the game's own render targets at its back buffer's size (or 1/2 .. 1/16 of it):
+	// made as big as that target now is (rcvr_ex.h RcvrScaledSize)
+	UINT RcvrW = 0, RcvrH = 0;
+	HRESULT hr = D3DERR_INVALIDCALL;
+	if (RcvrScaledSize(Width, Height, RcvrW, RcvrH))
+	{
+		hr = ProxyInterface->CreateDepthStencilSurface(RcvrW, RcvrH, Format, MultiSample, 0, ZBufferDiscarding, &SurfaceInterface, nullptr);
+		if (SUCCEEDED(hr))
+			RcvrMarkScaled(SurfaceInterface, Width, Height, RcvrW, RcvrH);
+	}
+	if (FAILED(hr))
+		hr = ProxyInterface->CreateDepthStencilSurface(Width, Height, Format, MultiSample, 0, ZBufferDiscarding, &SurfaceInterface, nullptr);
 	if (FAILED(hr))
 		return hr;
 
@@ -697,19 +755,20 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CopyRects(IDirect3DSurface8 *pSourceS
 	if (SourceDesc.Format != DestinationDesc.Format)
 		return D3DERR_INVALIDCALL;
 
-	// RCVR: out of the Headset resolution picture (rcvr_ex.h) - the game's rects are in its back buffer's pixels: the part
-	// of the picture they cover, shrunk to them
-	const bool SourceVbb = Source9 == g_rcvrVbb.bb && g_rcvrVbb.bb != nullptr;
-	const bool DestinationVbb = Destination9 == g_rcvrVbb.bb && g_rcvrVbb.bb != nullptr;
+	// RCVR: out of (or into) the Headset resolution picture (rcvr_ex.h), or one of the game's render targets made bigger
+	// with it - the game's rects are in the pixels of the size it asked for: the part of the surface they cover
+	UINT SourceGameWidth = 0, SourceGameHeight = 0, DestinationGameWidth = 0, DestinationGameHeight = 0;
+	const bool SourceVbb = RcvrScaledSurface(Source9, &SourceGameWidth, &SourceGameHeight);
+	const bool DestinationVbb = RcvrScaledSurface(Destination9, &DestinationGameWidth, &DestinationGameHeight);
 	if (SourceVbb)
 	{
-		SourceDesc.Width = g_rcvrVbb.gw;
-		SourceDesc.Height = g_rcvrVbb.gh;
+		SourceDesc.Width = SourceGameWidth;
+		SourceDesc.Height = SourceGameHeight;
 	}
 	if (DestinationVbb)
 	{
-		DestinationDesc.Width = g_rcvrVbb.gw;
-		DestinationDesc.Height = g_rcvrVbb.gh;
+		DestinationDesc.Width = DestinationGameWidth;
+		DestinationDesc.Height = DestinationGameHeight;
 	}
 
 	if (GetDepthStencilBitCount(SourceDesc.Format) != 0)
@@ -966,12 +1025,14 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::SetViewport(const D3DVIEWPORT8 *pView
 		D3DSURFACE_DESC Desc;
 		pCurrentRenderTarget->GetDesc(&Desc);
 
-		// RCVR: on the Headset resolution picture (rcvr_ex.h) the game's viewport is in its back buffer's pixels
-		OnVbb = pCurrentRenderTarget == g_rcvrVbb.bb && g_rcvrVbb.bb != nullptr;
+		// RCVR: on the Headset resolution picture (rcvr_ex.h), or one of the game's render targets made bigger with it, the
+		// game's viewport is in the pixels of the size it asked for
+		UINT GameWidth = 0, GameHeight = 0;
+		OnVbb = RcvrScaledSurface(pCurrentRenderTarget, &GameWidth, &GameHeight);
 		if (OnVbb)
 		{
-			Desc.Width = g_rcvrVbb.gw;
-			Desc.Height = g_rcvrVbb.gh;
+			Desc.Width = GameWidth;
+			Desc.Height = GameHeight;
 		}
 
 		pCurrentRenderTarget->Release();
