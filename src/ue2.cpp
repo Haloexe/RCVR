@@ -3554,13 +3554,15 @@ void* UE2_LoadClass(const char* path)
     if (!c && pStaticLoadObject && strchr(path, '.')) c = pStaticLoadObject(g_classClass, nullptr, path, nullptr, 0x2002 /*NoWarn|Quiet*/, nullptr);
     return c;
 }
-// Actor.Spawn(class, owner, tag, location, rotation) on `spawner`. All the optional parameters are passed.
-void* UE2_Spawn(void* spawner, void* cls, const FVector& loc, const FRotator& rot)
+// Actor.Spawn(class, owner, tag, location, rotation) on `spawner`. All the optional parameters are passed (owner: none,
+// unless one is given).
+void* UE2_Spawn(void* spawner, void* cls, const FVector& loc, const FRotator& rot, void* owner)
 {
     // Actor.Spawn(class, optional owner, optional name tag, optional vector location, optional rotator rotation): native
     // 278, so through UE2_CallNative - plain ProcessEvent refuses numbered natives without a word (nothing spawned).
     struct { void* cls; void* owner; int tag; FVector loc; FRotator rot; void* ret; uint8_t pad[32]; } p = {};
     p.cls = cls; p.loc = loc; p.rot = rot;
+    p.owner = (owner && LooksLikeUObject(owner)) ? owner : nullptr;
     if (!spawner || !cls || !LooksLikeUObject(cls) || !LooksLikeUObject(spawner)) {   // (a class or actor that's been freed:
         static int logs = 0;                                                             //  spawning through it would crash)
         if (cls && logs++ < 6) Log("UE2: Spawn skipped - %s is no longer a live object", LooksLikeUObject(cls) ? "the spawner" : "the class");

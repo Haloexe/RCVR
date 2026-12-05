@@ -222,6 +222,9 @@ name in it - look a log over before posting it publicly.
   the barrel" (RCVR menu, WEAPONS). Since v152 each of your bolts stays
   hidden until it's as far out of the muzzle as its streak reaches back, so
   it starts at the barrel; lower it if bolts appear too far out.
+- No muzzle flash on the second pistol when dual wielding: since v154 each
+  left shot makes the pistol's own flash at the left muzzle. If there's
+  still none, send the log (the "Muzzle flash:" lines).
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.
