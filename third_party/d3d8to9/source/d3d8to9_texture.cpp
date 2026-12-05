@@ -112,6 +112,20 @@ HRESULT STDMETHODCALLTYPE Direct3DTexture8::GetLevelDesc(UINT Level, D3DSURFACE_
 	if (RcvrEmu && RcvrHoldOf(ProxyInterface) != nullptr)
 		pDesc->Pool = D3DPOOL_MANAGED;     // RCVR: what the game asked for
 
+	// RCVR: one of the game's render targets made bigger with the Headset resolution picture (rcvr_ex.h): the size the
+	// game asked for
+	RcvrScaledMark Mark;
+	UINT ScaledW = 0, ScaledH = 0;
+	if (Level == 0 && g_rcvrVbb.bb != nullptr && RcvrScaledMarkOf(ProxyInterface, Mark) && Mark.w == SurfaceDesc.Width && Mark.h == SurfaceDesc.Height &&
+		RcvrScaledSize(Mark.gw, Mark.gh, ScaledW, ScaledH) && ScaledW == Mark.w && ScaledH == Mark.h)
+	{
+		const UINT64 Full = (UINT64)pDesc->Width * pDesc->Height;
+		if (Full != 0)
+			pDesc->Size = (UINT)((UINT64)pDesc->Size * Mark.gw * Mark.gh / Full);
+		pDesc->Width = Mark.gw;
+		pDesc->Height = Mark.gh;
+	}
+
 	return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Direct3DTexture8::GetSurfaceLevel(UINT Level, IDirect3DSurface8 **ppSurfaceLevel)

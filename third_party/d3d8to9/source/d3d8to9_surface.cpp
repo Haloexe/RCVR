@@ -90,14 +90,15 @@ HRESULT STDMETHODCALLTYPE Direct3DSurface8::GetDesc(D3DSURFACE_DESC8 *pDesc)
 		pDesc->Pool = D3DPOOL_MANAGED;     // RCVR: a level of a stand-in for a managed texture
 
 	// RCVR: the Headset resolution picture and its depth buffer (rcvr_ex.h) are the game's back buffer and depth buffer,
-	// at their size
-	if (ProxyInterface != nullptr && (ProxyInterface == g_rcvrVbb.bb || ProxyInterface == g_rcvrVbb.ds))
+	// at their size; the game's own render targets made bigger with it, at the size it asked for
+	UINT GameWidth = 0, GameHeight = 0;
+	if (ProxyInterface != nullptr && RcvrScaledSurface(ProxyInterface, &GameWidth, &GameHeight))
 	{
 		const UINT64 Full = (UINT64)pDesc->Width * pDesc->Height;
 		if (Full != 0)
-			pDesc->Size = (UINT)((UINT64)pDesc->Size * g_rcvrVbb.gw * g_rcvrVbb.gh / Full);
-		pDesc->Width = g_rcvrVbb.gw;
-		pDesc->Height = g_rcvrVbb.gh;
+			pDesc->Size = (UINT)((UINT64)pDesc->Size * GameWidth * GameHeight / Full);
+		pDesc->Width = GameWidth;
+		pDesc->Height = GameHeight;
 	}
 
 	return D3D_OK;
