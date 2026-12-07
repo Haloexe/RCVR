@@ -3179,9 +3179,10 @@ static void ShotLookFollow()
     if (NowSec() - g_shotFx.t0 > 1.0 || !UE2_IsLive(proj) || !UE2_ClassName(proj, pc, sizeof(pc)) || strcmp(pc, g_shotFx.cls) != 0) {
         Log("Shots: '%s' - gone before its effect could be looked at", g_shotFx.cls); g_shotFx.proj = nullptr; return;
     }
-    static bool init = false; static int oFX, oEmitters, oSize, oDir, oOffset, oMax, oMeshE, oBeam;
+    static bool init = false; static int oFX, oEmitters, oSize, oDir, oOffset, oMax, oMeshE, oBeam, oCoord;
     if (!init) {
         init = true;
+        oCoord = OffIn("ParticleEmitter", "CoordinateSystem");     // (1: its particles move with it - so drawn moved, it shows moved)
         oFX = OffIn("Projectile", "ParticleFX"); oEmitters = OffIn("Emitter", "Emitters");
         oSize = OffIn("ParticleEmitter", "StartSizeRange"); oDir = OffIn("ParticleEmitter", "UseDirectionAs");
         oOffset = OffIn("ParticleEmitter", "StartLocationOffset"); oMax = OffIn("ParticleEmitter", "MaxParticles");
@@ -3217,9 +3218,11 @@ static void ShotLookFollow()
         char extra[160] = "";
         if (em && UE2_IsLive(em)) snprintf(extra, sizeof(extra), ", mesh %s", UE2_ObjName(em));
         else if (br) snprintf(extra, sizeof(extra), ", beam %.0f..%.0f long", br[0], br[1]);
-        Log("Shots:   its emitter %d: %s - size x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f, direction as %d, start offset (%.1f, %.1f, %.1f), up to %d at once%s",
+        Log("Shots:   its emitter %d: %s - size x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f, direction as %d, start offset (%.1f, %.1f, %.1f), up to %d at once, "
+            "coordinates %d%s",
             i, ec, sr ? sr[0] : 0.0f, sr ? sr[1] : 0.0f, sr ? sr[2] : 0.0f, sr ? sr[3] : 0.0f, sr ? sr[4] : 0.0f, sr ? sr[5] : 0.0f,
-            ok(oDir, 1) ? (int)e[oDir] : -1, lo ? lo[0] : 0.0f, lo ? lo[1] : 0.0f, lo ? lo[2] : 0.0f, ok(oMax, 4) ? *(int*)(e + oMax) : -1, extra);
+            ok(oDir, 1) ? (int)e[oDir] : -1, lo ? lo[0] : 0.0f, lo ? lo[1] : 0.0f, lo ? lo[2] : 0.0f, ok(oMax, 4) ? *(int*)(e + oMax) : -1,
+            ok(oCoord, 1) ? (int)e[oCoord] : -1, extra);
     }
 }
 // ---- your bolts out of the barrel. The game draws a laser bolt (Projectile.bLaserBolt) with an effect it carries
@@ -3232,9 +3235,11 @@ static void ShotLookFollow()
 // but a bolt's first 45 ms took it only 70 - 100 units out; and it took the DC-17m's effect (DC_17_Bolt_Proj) for a shot of
 // its own, which left it hidden for good.
 struct HiddenBolt { void* proj; void* fx; double t0; V3 at; bool projHid, fxHid; int frames; float reach; char cls[48];
-                    // Bolts leave with you (BoltCarry, v155): where it was last put, your pawn as of then, still being carried
-                    V3 put, pawnAt; bool carry; float carried, carryTotal; double flewT;
-                    int pathN; float pathOwn[14], pathCarry[14]; bool pathLog, shown; };
+                    // Bolts at full speed (BoltFullSpeed, v156): sent off at it yet; where it was a frame ago (the log)
+                    bool sent; V3 last;
+                    int pathN; float path[14]; bool pathLog, shown;
+                    // Bolts drawn from your gun (BoltFromGun, v156): your pawn, and where it was as the bolt was fired
+                    void* pawn; V3 pawn0; bool followLogged; };
 static HiddenBolt g_bolts[24];
 static int g_nBolts = 0;
 static unsigned g_boltsGen = 0;
@@ -3306,18 +3311,9 @@ static float BoltReach(void* fx)
     return r;
 }
 static int g_pathLogs = 0;                            // (the first bolts' own paths, frame by frame, for the log)
-static bool PawnLoc(V3& out)                          // your pawn's place, now
-{
-    int offLoc, offRot;
-    void* pw = g_viewActor;
-    if (!pw || !UE2_ActorOffsets(offLoc, offRot) || IsBadReadPtr((uint8_t*)pw + offLoc, 12)) return false;
-    const FVector& L = *(const FVector*)((uint8_t*)pw + offLoc);
-    out = v3(L.X, L.Y, L.Z);
-    return out.x == out.x && fabsf(out.x) < 1e7f;
-}
 static void BoltTrack(void* proj, const char* cls)
 {
-    if (!(g_cfg.boltHide > 0.0f || g_cfg.boltCarry) || !Motion_Active() || !BoltOffsets()) return;
+    if (!(g_cfg.boltHide > 0.0f || g_cfg.boltFullSpeed || g_cfg.boltFromGun) || !Motion_Active() || !BoltOffsets()) return;
     if (g_offLaserBolt >= 0) {                     // only the engine's laser bolts - not a rocket, nor a sonic blast
         if (IsBadReadPtr((uint8_t*)proj + g_offLaserBolt, 4) || !(*(uint32_t*)((uint8_t*)proj + g_offLaserBolt) & g_maskLaserBolt)) return;
     }
@@ -3332,51 +3328,86 @@ static void BoltTrack(void* proj, const char* cls)
     if (UE2_ActorOffsets(offLoc, offRot) && !IsBadReadPtr((uint8_t*)proj + offLoc, 12)) {
         const FVector& L = *(const FVector*)((uint8_t*)proj + offLoc); b.at = v3(L.X, L.Y, L.Z);
     }
-    b.put = b.at;
-    b.carry = g_cfg.boltCarry && PawnLoc(b.pawnAt);
-    b.flewT = -1.0;
+    b.last = b.at;
     b.pathLog = g_pathLogs < 3;
     if (b.pathLog) ++g_pathLogs;
-}
-// Bolts leave with you (BoltCarry, v155). A laser bolt sits where it was made for a moment (some 30 to 60 ms) before it
-// flies; strafing, you'd moved on - 15 to 30 units at a run - by the time it set off, so it flew from beside you, not from
-// your gun, and showed up out to the side of it. While it waits, it's moved with you (as your pawn moves, before each
-// frame is drawn: Actor.SetLocation, its effect with it); once it moves by itself it's on its own. At most a fifth of a
-// second. Off: it stays where it was made, as the game has it.
-static const double kBoltCarryMaxS = 0.2;
-static bool BoltMoveTo(void* a, const V3& to)
-{
-    struct { FVector v; int noCheck; int ret; uint8_t pad[32]; } p = {};
-    p.v.X = to.x; p.v.Y = to.y; p.v.Z = to.z;
-    return UE2_CallFunction(a, "SetLocation", &p) && p.ret;
-}
-static void BoltCarry(HiddenBolt& b, int offLoc, double now)
-{
-    if (!b.carry) return;
-    V3 cur;
-    { const FVector& L = *(const FVector*)((uint8_t*)b.proj + offLoc); cur = v3(L.X, L.Y, L.Z); }
-    if (len(sub(cur, b.put)) > 0.5f) { b.carry = false; b.flewT = now; return; }     // it moved by itself: on its way
-    if (now - b.t0 > kBoltCarryMaxS || !g_cfg.boltCarry) { b.carry = false; return; }
-    V3 pawnNow;
-    if (!PawnLoc(pawnNow)) { b.carry = false; return; }
-    const V3 d = sub(pawnNow, b.pawnAt);
-    b.pawnAt = pawnNow;
-    const float dl = len(d);
-    if (!(dl > 0.01f)) return;
-    if (dl > 200.0f) { b.carry = false; return; }                                     // (put somewhere else by the game)
-    V3 fxBefore = v3(0, 0, 0);
-    const bool fxOk = b.fx && UE2_IsLive(b.fx) && !IsBadReadPtr((uint8_t*)b.fx + offLoc, 12);
-    if (fxOk) { const FVector& F = *(const FVector*)((uint8_t*)b.fx + offLoc); fxBefore = v3(F.X, F.Y, F.Z); }
-    const V3 to = add(cur, d);
-    if (!BoltMoveTo(b.proj, to)) { b.carry = false; return; }                          // (in the way of something: left there)
-    { const FVector& L = *(const FVector*)((uint8_t*)b.proj + offLoc); b.put = v3(L.X, L.Y, L.Z); }
-    if (fxOk) {                                       // its effect: with it (unless it came along by itself)
-        FVector* F = (FVector*)((uint8_t*)b.fx + offLoc);
-        if (len(sub(v3(F->X, F->Y, F->Z), fxBefore)) < 0.01f) { F->X = fxBefore.x + d.x; F->Y = fxBefore.y + d.y; F->Z = fxBefore.z + d.z; }
+    void* pawn = g_viewActor;                        // (where you were as it was fired: what you've moved since, it's drawn
+    if (pawn && UE2_IsLive(pawn) && offLoc >= 0 && !IsBadReadPtr((uint8_t*)pawn + offLoc, 12)) {   //  moved with you)
+        const FVector& P = *(const FVector*)((uint8_t*)pawn + offLoc); b.pawn = pawn; b.pawn0 = v3(P.X, P.Y, P.Z);
     }
-    b.at = add(b.at, d);                              // (its way out of the barrel counted from where it is now)
-    b.carried = dl; b.carryTotal += dl;
 }
+// Bolts at full speed (BoltFullSpeed, v156). The game's laser bolts leave the muzzle slowly and speed up: the first
+// frames of v155's log had them going some 1000 units/s, up to their full 6000 or 7000 a tenth of a second later. That
+// slow start is what you saw as you strafed: at a run you outpaced them sideways - for a tenth of a second they fell
+// back at 15 to 20 degrees off your barrel - so they seemed to come from beside you, not from your gun. (v155 took them
+// for waiting at the muzzle, and carried them with you while they waited - they never did.) Each one is sent off at its
+// full speed (Projectile.Speed) the first time it's looked at, a frame after it was made, along its own way. They still
+// don't carry your speed, so they land where your barrel pointed - and only drift a few degrees as you run.
+static int g_bsOffSpeed = -2, g_bsOffMax = -2, g_bsOffVel = -2, g_bsOffAccel = -2;
+static int g_sendLogs = 0;
+static void BoltSend(HiddenBolt& b)
+{
+    if (b.sent) return;
+    b.sent = true;
+    if (!g_cfg.boltFullSpeed) return;
+    if (g_bsOffSpeed == -2) { g_bsOffSpeed = OffIn("Projectile", "Speed"); g_bsOffMax = OffIn("Projectile", "MaxSpeed");
+                             g_bsOffVel = OffIn("Actor", "Velocity"); g_bsOffAccel = OffIn("Actor", "Acceleration"); }
+    if (g_bsOffSpeed <= 0 || g_bsOffVel <= 0 || IsBadReadPtr((uint8_t*)b.proj + g_bsOffSpeed, 4) || IsBadReadPtr((uint8_t*)b.proj + g_bsOffVel, 12)) return;
+    const float full = *(const float*)((uint8_t*)b.proj + g_bsOffSpeed);
+    FVector* v = (FVector*)((uint8_t*)b.proj + g_bsOffVel);
+    const float sp = sqrtf(v->X * v->X + v->Y * v->Y + v->Z * v->Z);
+    if (!(full > 100.0f && full < 100000.0f) || !(sp > 1.0f) || sp >= full * 0.95f) {
+        if (g_sendLogs < 3) { ++g_sendLogs; Log("Bolts: '%s' left at %.0f units/s, its full speed %.0f - left as it is", b.cls, sp, full); }
+        return;
+    }
+    const float k = full / sp;
+    v->X *= k; v->Y *= k; v->Z *= k;
+    if (g_sendLogs < 4) {
+        ++g_sendLogs;
+        float acc = 0.0f, mx = -1.0f;
+        if (g_bsOffAccel > 0 && !IsBadReadPtr((uint8_t*)b.proj + g_bsOffAccel, 12)) {
+            const FVector& A = *(const FVector*)((uint8_t*)b.proj + g_bsOffAccel); acc = sqrtf(A.X * A.X + A.Y * A.Y + A.Z * A.Z);
+        }
+        if (g_bsOffMax > 0 && !IsBadReadPtr((uint8_t*)b.proj + g_bsOffMax, 4)) mx = *(const float*)((uint8_t*)b.proj + g_bsOffMax);
+        Log("Bolts: '%s' sent off at its full speed, %.0f units/s - it was going %.0f (its acceleration %.0f units/s^2, its top speed %.0f)",
+            b.cls, full, sp, acc, mx);
+    }
+}
+// Bolts drawn from your gun (BoltFromGun, v156). A bolt doesn't take your speed: it flies from where your gun was as
+// you fired, so as you strafe it's left behind - the long streak the game draws reaches back to that spot, a hand's
+// breadth or more beside the gun you now hold, and looked to come from there (from "the original character model").
+// Only as it's drawn, each bolt - and its effect - is moved by as far as you've moved since you fired it: it shows
+// leaving the gun you hold, and over its next few metres (kBoltEase) it eases onto its own path. Where it really is, and
+// what it hits, is the game's: each is put back right after the frame is drawn (Motion_BoltsAfterDraw).
+static const float  kBoltEase = 500.0f;           // units out past where it's first shown, by which it's on its own path
+static const float  kBoltFollowMaxMove = 150.0f;  // (moved further than that since it was fired - a jump: left as it is)
+static const double kBoltFollowMaxS = 0.6;
+struct BoltMoved { void* obj; FVector was; };
+static BoltMoved g_boltMoved[48];
+static int g_nBoltMoved = 0, g_followLogs = 0;
+static void BoltDrawMoved(void* a, const V3& by, int offLoc)
+{
+    if (!a || !UE2_IsLive(a) || IsBadReadPtr((uint8_t*)a + offLoc, 12)) return;
+    if (g_nBoltMoved >= (int)(sizeof(g_boltMoved) / sizeof(g_boltMoved[0]))) return;
+    for (int i = 0; i < g_nBoltMoved; ++i) if (g_boltMoved[i].obj == a) return;     // (once each)
+    FVector* L = (FVector*)((uint8_t*)a + offLoc);
+    g_boltMoved[g_nBoltMoved].obj = a; g_boltMoved[g_nBoltMoved].was = *L; ++g_nBoltMoved;
+    L->X += by.x; L->Y += by.y; L->Z += by.z;
+}
+void Motion_BoltsAfterDraw()                         // (ue2.cpp hkDraw, after both eyes): each back where it really is
+{
+    if (!g_nBoltMoved) return;
+    int offLoc, offRot;
+    if (UE2_ActorOffsets(offLoc, offRot))
+        for (int i = 0; i < g_nBoltMoved; ++i) {
+            void* a = g_boltMoved[i].obj;
+            if (UE2_IsLive(a) && !IsBadReadPtr((uint8_t*)a + offLoc, 12)) *(FVector*)((uint8_t*)a + offLoc) = g_boltMoved[i].was;
+        }
+    g_nBoltMoved = 0;
+}
+// Before the frame is drawn (ue2.cpp hkDraw, after PumpInput - the left pistol's shots are made there): each bolt still
+// hidden that's now as far out of the muzzle as its effect reaches back - or gone, or a quarter of a second old - is let
+// go; any effect a shot has by now (its own came in PostBeginPlay) is hidden with it.
 void Motion_BoltsBeforeDraw()
 {
     if (!g_nBolts) return;
@@ -3385,6 +3416,9 @@ void Motion_BoltsBeforeDraw()
     const double now = NowSec();
     const float share = g_cfg.boltHide * 0.01f;
     int offLoc, offRot; const bool locs = UE2_ActorOffsets(offLoc, offRot);
+    void* pawn = g_viewActor; V3 pawnAt = v3(0, 0, 0);   // (where you are now: what you've moved since each was fired)
+    const bool pawnOk = g_cfg.boltFromGun && locs && pawn && UE2_IsLive(pawn) && !IsBadReadPtr((uint8_t*)pawn + offLoc, 12);
+    if (pawnOk) { const FVector& P = *(const FVector*)((uint8_t*)pawn + offLoc); pawnAt = v3(P.X, P.Y, P.Z); }
     int keep = 0;
     for (int i = 0; i < g_nBolts; ++i) {
         HiddenBolt b = g_bolts[i];
@@ -3400,30 +3434,19 @@ void Motion_BoltsBeforeDraw()
         if (b.fx && !(b.reach > 0.0f)) b.reach = BoltReach(b.fx);
         const float reach = b.reach > 1.0f ? b.reach : kBoltReachDefault;
         const bool locOk = alive && locs && !IsBadReadPtr((uint8_t*)b.proj + offLoc, 12);
-        // Bolts leave with you - and its first frames, for the log
-        if (locOk && (b.carry || b.pathLog)) {
-            V3 cur0;
-            { const FVector& L0 = *(const FVector*)((uint8_t*)b.proj + offLoc); cur0 = v3(L0.X, L0.Y, L0.Z); }
-            const float own = len(sub(cur0, b.put));    // how far it went by itself since it was last looked at
-            b.carried = 0.0f;
-            const bool wasCarry = b.carry;
-            if (b.carry) BoltCarry(b, offLoc, now);     // (moved with you: b.put is where it is now)
-            if (!wasCarry && b.flewT < 0.0 && own > 0.5f) b.flewT = now;
-            if (!(b.carried > 0.0f)) b.put = cur0;
-            if (b.pathLog && b.pathN < 14) { b.pathOwn[b.pathN] = own; b.pathCarry[b.pathN] = b.carried; ++b.pathN; }
+        if (alive) BoltSend(b);                         // (at its full speed from here)
+        if (locOk && b.pathLog && b.pathN < 14) {       // its first frames, for the log: how far it went each frame
+            const FVector& L0 = *(const FVector*)((uint8_t*)b.proj + offLoc);
+            const V3 cur = v3(L0.X, L0.Y, L0.Z);
+            b.path[b.pathN++] = len(sub(cur, b.last));
+            b.last = cur;
         }
-        if (b.pathLog && (b.pathN >= 14 || !alive)) {   // its first frames, for the log
+        if (b.pathLog && (b.pathN >= 14 || !alive)) {
             b.pathLog = false;
-            char own[200] = "", car[200] = "";
-            size_t lo = 0, lc = 0;
-            for (int k = 0; k < b.pathN && lo < sizeof(own) - 8 && lc < sizeof(car) - 8; ++k) {
-                lo += snprintf(own + lo, sizeof(own) - lo, " %.0f", b.pathOwn[k]);
-                lc += snprintf(car + lc, sizeof(car) - lc, " %.1f", b.pathCarry[k]);
-            }
-            Log("Bolts: '%s' frame by frame - units it went by itself:%s; carried with you:%s", b.cls, own, car);
-            if (b.flewT > 0.0) Log("Bolts: '%s' set off %.0f ms after it was made - carried %.0f units with you before that%s", b.cls,
-                                   (b.flewT - b.t0) * 1000.0, b.carryTotal, g_cfg.boltCarry ? "" : " (BoltCarry=0: not carried)");
-            else Log("Bolts: '%s' hadn't set off %.0f ms after it was made (%s)", b.cls, (now - b.t0) * 1000.0, alive ? "still waiting" : "gone");
+            char pth[200] = "";
+            size_t lp = 0;
+            for (int k = 0; k < b.pathN && lp < sizeof(pth) - 8; ++k) lp += snprintf(pth + lp, sizeof(pth) - lp, " %.0f", b.path[k]);
+            Log("Bolts: '%s' frame by frame - units it went each frame:%s%s", b.cls, pth, alive ? "" : " (then gone)");
         }
         float out = -1.0f;                              // how far it is from the muzzle it left
         if (locOk) {
@@ -3431,6 +3454,28 @@ void Motion_BoltsBeforeDraw()
         }
         const double age = now - b.t0;
         const bool show = !alive || !(share > 0.0f) || age >= kBoltMaxHideS || out >= reach * share;
+        bool follow = false;                            // (drawn moved with you, this frame)
+        if (show && alive && locOk && pawnOk && b.pawn == pawn && age < kBoltFollowMaxS) {
+            const V3 moved = sub(pawnAt, b.pawn0);
+            const float m = len(moved);
+            const float from = share > 0.0f ? reach * share : 0.0f;       // (where it's first shown)
+            const float t = (out - from) / kBoltEase;
+            const float w = t <= 0.0f ? 1.0f : t >= 1.0f ? 0.0f : 1.0f - t * t * (3.0f - 2.0f * t);
+            if (w > 0.0f && m < kBoltFollowMaxMove) {
+                follow = true;
+                if (m > 0.25f) {
+                    const V3 by = mul(moved, w);
+                    BoltDrawMoved(b.proj, by, offLoc);
+                    if (b.fx) BoltDrawMoved(b.fx, by, offLoc);
+                    if (!b.followLogged && m > 4.0f && g_followLogs < 4) {
+                        b.followLogged = true; ++g_followLogs;
+                        Log("Bolts: '%s' drawn from your gun - you'd moved %.0f units since you fired it (%.0f ms ago); drawn %.0f units "
+                            "over, %.0f units out of the muzzle, onto its own path %.0f units further", b.cls, m, age * 1000.0, len(by), out,
+                            from + kBoltEase - out);
+                    }
+                }
+            }
+        }
         if (show) {                                     // out of the barrel (or gone): drawn
             if (b.projHid) { HideUnref(b.proj, alive); b.projHid = false; }
             if (b.fx && b.fxHid) { HideUnref(b.fx, UE2_IsLive(b.fx)); b.fxHid = false; }
@@ -3443,7 +3488,7 @@ void Motion_BoltsBeforeDraw()
                          b.cls, age * 1000.0, b.frames);
             }
             b.shown = true;
-            if (!alive || (!b.carry && !b.pathLog)) continue;   // (done with - or still carried / followed for the log)
+            if (!alive || (!b.pathLog && !follow)) continue;   // (done with - or still drawn from your gun, or followed for the log)
         } else {
             if (!b.projHid) { HideRef(b.proj); b.projHid = true; }
             if (b.fx && !b.fxHid) { HideRef(b.fx); b.fxHid = true; }
@@ -3822,11 +3867,12 @@ void Motion_EffectSpawned(void* a)
 // RCVR's crosshair, which is on the barrel's line - by as much as your eye is beside the barrel, wherever you aimed (some
 // 2 to 5 degrees at 10 m, more close by: the logs showed shots up to 4.5 degrees off). Each one is turned onto the barrel
 // as it's made (its PreBeginPlay, before it takes its speed from its rotation), by the turn that takes the game's line
-// onto the barrel: whatever spread the gun gives its shots stays. A kind of shot is only turned once one of them has been
-// seen aimed right at the game's target point; one already aimed down the barrel is left as it is. The left pistol's
-// (fired by RCVR down its own barrel) aren't touched.
-struct AimKind { char cls[48]; int state; };          // state: 0 not known yet, 1 aimed at the game's target point, 2 down the
-                                                      // aim, 3 seen both ways (left alone)
+// onto the barrel: whatever spread the gun gives its shots stays. Each kind of shot is turned from its first: v155 waited
+// for one aimed right at the game's point first (within a quarter of a degree) - with the DC-17m's spread that was its
+// 7th shot, so a burst went off the barrel before it was turned. Now a kind is only left alone once its shots are seen
+// aimed down the barrel more often than at the game's point (where the two lines are a degree or more apart, each shot
+// counts for the nearer). The left pistol's (fired by RCVR down its own barrel) aren't touched.
+struct AimKind { char cls[48]; int atT, atB; };       // its shots seen nearer the game's target point / the barrel
 static AimKind g_aimKinds[16];
 static int g_nAimKinds = 0, g_aimLogs = 0, g_offVelocity = -2;
 static V3 DirOfRot(const FRotator& r) { const float p = r.Pitch * kRotToRad, y = r.Yaw * kRotToRad; return v3(cosf(p) * cosf(y), cosf(p) * sinf(y), sinf(p)); }
@@ -3860,21 +3906,21 @@ static void ShotDownBarrel(void* proj, const char* cls)
     const float conv = AngDeg(c, Fw), toT = AngDeg(a, c), toB = AngDeg(a, Fw);
     AimKind* k = nullptr;                                // (what's been seen of this kind of shot)
     for (int i = 0; i < g_nAimKinds; ++i) if (!strcmp(g_aimKinds[i].cls, cls)) { k = &g_aimKinds[i]; break; }
-    if (!k && g_nAimKinds < 16) { k = &g_aimKinds[g_nAimKinds++]; snprintf(k->cls, sizeof(k->cls), "%s", cls); k->state = 0; }
+    if (!k && g_nAimKinds < 16) { k = &g_aimKinds[g_nAimKinds++]; snprintf(k->cls, sizeof(k->cls), "%s", cls); k->atT = k->atB = 0; }
     const char* what = nullptr;
     V3 nd = a;
     bool turn = false;
-    // (what a shot says of its kind only counts where the two lines are well apart - half a degree)
     if (conv < 0.15f) what = nullptr;                    // (the game's target point is on the barrel's line: nothing to do)
-    else if (toT < 0.25f) {                              // right at the game's point: onto the barrel
-        if (k && conv >= 0.5f) k->state = k->state == 2 || k->state == 3 ? 3 : 1;
-        nd = Fw; turn = true; what = "was aimed at the game's target point - now straight down the barrel";
-    } else if (toB < 0.25f) {                            // down the barrel already
-        if (k && conv >= 0.5f) k->state = k->state == 1 || k->state == 3 ? 3 : 2;
-        what = "was already down the barrel - left as it is";
-    } else if (k && k->state == 1) { nd = norm(RotateOnto(a, c, Fw)); turn = true; what = "was aimed at the game's target point, with the gun's spread - turned onto the barrel, its spread kept"; }
-    else what = k && k->state == 3 ? "left as the game aimed it (this kind seen aimed both ways)"
-                                   : "left as the game aimed it (this kind not yet seen aimed at the game's target point)";
+    else {
+        if (k && conv >= 1.0f) { if (toT <= toB) ++k->atT; else ++k->atB; }   // (well apart: which it's nearer says how
+        if (k && k->atB >= 2 && k->atB > k->atT)                                //  this kind is aimed)
+            what = "left as the game aimed it (this kind is aimed down the barrel more often than at the game's target point)";
+        else {
+            nd = norm(RotateOnto(a, c, Fw)); turn = true;
+            what = toT < 0.25f ? "was aimed at the game's target point - now straight down the barrel"
+                               : "was aimed at the game's target point, with the gun's spread - turned onto the barrel, its spread kept";
+        }
+    }
     if (turn) {
         Rr->Yaw   = Norm16(ToRot(atan2f(nd.y, nd.x)));
         Rr->Pitch = Norm16(ToRot(atan2f(nd.z, sqrtf(nd.x * nd.x + nd.y * nd.y))));
@@ -3888,7 +3934,7 @@ static void ShotDownBarrel(void* proj, const char* cls)
     if (what && g_aimLogs < 12) {
         ++g_aimLogs;
         Log("Shots: '%s' %s (the game's target point %.0f units away, %.1f deg off the barrel; the shot %.1f deg off that point's line, "
-            "%.1f off the barrel)", cls, what, dist, conv, toT, toB);
+            "%.1f off the barrel; this kind's seen nearer the point %d, the barrel %d)", cls, what, dist, conv, toT, toB, k ? k->atT : 0, k ? k->atB : 0);
     }
 }
 // A projectile your pawn just fired (ue2.cpp: its PreBeginPlay): where it starts against the muzzle of the gun you see
@@ -3898,8 +3944,8 @@ void Motion_ShotSpawned(void* proj, const char* cls)
 {
     if (!proj || !cls) return;
     ShotDownBarrel(proj, cls);                           // (straight down the barrel, not at what your eye's line hits)
-    BoltTrack(proj, cls);                                // (a laser bolt: kept hidden until it's out of the barrel; carried
-                                                         //  with you while it waits to set off)
+    BoltTrack(proj, cls);                                // (a laser bolt: sent off at its full speed, kept hidden until it's
+                                                         //  out of the barrel, and drawn leaving the gun you hold as you move)
     if (g_shotLogs >= kShotLogs) return;
     static char seen[8][64]; static int seenN[8]; static int nSeen = 0;
     int k = -1;

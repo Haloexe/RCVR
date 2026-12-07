@@ -244,8 +244,10 @@ static Item g_items[] = {
       "On: a gun you've turned in your hand with 'Calibrate held gun' shoots where its barrel points - shots, crosshair and scope. Off: they follow the controller, however the gun is turned (as before v150)." },
     { IT_BOOL,   "Shots straight down the barrel", "ShotsDownBarrel", 0, &g_cfg.shotsDownBarrel, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "On: your gun's shots fly straight down its barrel, to where the crosshair is. The game aims each one at what a line from your eye (beside the barrel, parallel to it) hits: a little off the barrel - more the nearer you aim. Off: as the game aims them." },
-    { IT_BOOL,   "Bolts leave with you",   "BoltCarry", 0, &g_cfg.boltCarry, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
-      "A laser bolt waits at the muzzle a moment (30 to 60 ms) before it flies. On: it moves with you while it waits, so as you strafe it leaves from your gun, not from where you were. Off: it stays where it was fired from." },
+    { IT_BOOL,   "Bolts at full speed",    "BoltFullSpeed", 0, &g_cfg.boltFullSpeed, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "The game's laser bolts leave the muzzle slowly (some 1000 units/s) and speed up to their full 6000-7000 over a tenth of a second - as you strafe you outpace them sideways, so they seem to come from beside you. On: each one is sent off at its full speed. Off: as the game has them." },
+    { IT_BOOL,   "Bolts drawn from your gun", "BoltFromGun", 0, &g_cfg.boltFromGun, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "A bolt doesn't take your speed: as you strafe it's left behind, so it looked to come from beside your gun. On: as you move, each bolt is drawn leaving the gun you hold and eases onto its own path over its first few metres - only how it's drawn: where it flies and what it hits stay the game's. Off: drawn where it is." },
     { IT_FLOAT,  "Bolts out of the barrel", "BoltHide", &g_cfg.boltHide, 0, 0, 10, 0, 300, "%.0f %%", 1, 0, 0, 0, 0,
       "Your bolts' long streak showed behind the gun the moment you fired. Each stays hidden until it's this far out of the muzzle - 100% is as far as its streak reaches back, so it starts at the barrel. Raise it if a tail still shows behind the gun, lower it if bolts appear too far out; 0 = off." },
 

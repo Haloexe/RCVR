@@ -225,10 +225,11 @@ name in it - look a log over before posting it publicly.
 - No muzzle flash on the second pistol when dual wielding: since v154 each
   left shot makes the pistol's own flash at the left muzzle. If there's
   still none, send the log (the "Muzzle flash:" lines).
-- Shots seem to come from beside you as you strafe: since v155 your shots
-  fly straight down the barrel ("Shots straight down the barrel") and a
-  bolt waiting at the muzzle moves with you until it sets off ("Bolts leave
-  with you"), both under WEAPONS.
+- Shots seem to come from beside you as you strafe: since v156 your shots
+  fly straight down the barrel from the first ("Shots straight down the
+  barrel"), your bolts leave at their full speed ("Bolts at full speed"),
+  and as you move each one is drawn leaving the gun you hold ("Bolts drawn
+  from your gun"), all under WEAPONS.
 - Gun too big or small: "Gun size (every gun)" (WEAPONS) sizes them all,
   "Held gun size" just the one in your hand.
 - Your other hand won't take hold of the gun, or lets go: "Two-handed

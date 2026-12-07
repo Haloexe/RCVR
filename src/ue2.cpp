@@ -10,6 +10,7 @@
 #include "MinHook.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <math.h>
 
 typedef void* UObjectPtr;
@@ -486,7 +487,39 @@ static void __fastcall hkProcessEvent(UObjectPtr self, void* edx, UObjectPtr fun
 }
 
 void Motion_BoltsBeforeDraw();
+void Motion_BoltsAfterDraw();
 void Motion_FlashesPlace();
+// ---- for the log (v156: low-light vision still showed the gun and the body twice in v155): as it's turned on, the
+// frame effects' passes in each eye, in the order the game makes them, and how the last one blended into the picture.
+// The first three frames, the first three times it's turned on.
+static char g_fxTrace[384];
+static int  g_fxTraceLen = 0, g_fxTraceFrames = 0;
+static bool g_fxTraceOn = false;
+static void FxTrace(const char* fmt, ...)
+{
+    if (!g_fxTraceOn || g_fxTraceLen >= (int)sizeof(g_fxTrace) - 64) return;
+    va_list ap; va_start(ap, fmt);
+    int k = vsnprintf(g_fxTrace + g_fxTraceLen, sizeof(g_fxTrace) - g_fxTraceLen, fmt, ap);
+    va_end(ap);
+    if (k > 0) g_fxTraceLen += k;
+    if (g_fxTraceLen > (int)sizeof(g_fxTrace) - 1) g_fxTraceLen = (int)sizeof(g_fxTrace) - 1;
+}
+static void FxTraceEyeBegin()
+{
+    static bool was = false; static int sessions = 0;
+    const bool nv = NightVision_Wanted();
+    if (nv && !was) { g_fxTraceFrames = sessions < 3 ? 6 : 0; ++sessions; }
+    was = nv;
+    g_fxTraceOn = nv && g_fxTraceFrames > 0;
+    g_fxTraceLen = 0; g_fxTrace[0] = 0;
+}
+static void FxTraceEyeEnd(int eye)
+{
+    if (!g_fxTraceOn) return;
+    g_fxTraceOn = false; --g_fxTraceFrames;
+    if (eye < 0) Log("Night vision: the scope's view - the frame effects' passes in order:%s", g_fxTraceLen ? g_fxTrace : " none");
+    else Log("Night vision: eye %d - the frame effects' passes in order:%s", eye, g_fxTraceLen ? g_fxTrace : " none");
+}
 // Render the frame twice - once per eye - so both eyes show the same moment.
 static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize);
 static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize)
@@ -499,10 +532,13 @@ static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, v
     VR_FrameTime(FT_SYNC, t0 - ts);
     g_drawViewport = viewport;
     Motion_PumpInput(self, viewport);                 // controllers -> game input, once per frame
-    Motion_BoltsBeforeDraw();                         // your newest shots: kept hidden until their streak is out of the barrel
+    Motion_BoltsBeforeDraw();                         // your newest shots: kept hidden until their streak is out of the barrel,
+                                                      // and drawn leaving the gun you hold as you move
     double t1 = VR_NowMs();
     VR_FrameTime(FT_PUMP, t1 - t0);
     DrawFrame(self, edx, viewport, blit, hitData, hitSize);
+    Motion_BoltsAfterDraw();                          // (bolts drawn moved with you, to leave the gun you hold: back where
+                                                      //  they really are before the game goes on)
     Motion_FlashesPlace();                            // (the game put your gun's flash back on its bone as it drew: back at
                                                       //  the muzzle, so what it makes in the next tick is made there)
     VR_FrameTime(FT_DRAW, VR_NowMs() - t1);
@@ -510,8 +546,9 @@ static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, v
 static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize)
 {
     if (!VR_WantDual()) {
-        NightVision_EyeBegin(); Motion_FlashesPlace();
+        NightVision_EyeBegin(); Motion_FlashesPlace(); FxTraceEyeBegin();
         oDraw(self, edx, viewport, blit, hitData, hitSize);
+        FxTraceEyeEnd(0);
         return;
     }
     VR_DualBegin();
@@ -524,8 +561,9 @@ static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hit
                 float saved = *ang, savedCull = g_cullFov;
                 *ang = fov;
                 g_cullFov = fov;                         // zoomed: things show from further away, as in the game's zoom
-                NightVision_EyeBegin(); Motion_FlashesPlace();
+                NightVision_EyeBegin(); Motion_FlashesPlace(); FxTraceEyeBegin();
                 oDraw(self, edx, viewport, blit, hitData, hitSize);
+                FxTraceEyeEnd(-1);
                 *ang = saved;
                 g_cullFov = savedCull;
             }
@@ -534,8 +572,9 @@ static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hit
     }
     for (int eye = 0; eye < 2; ++eye) {
         VR_DualSetEye(eye);
-        NightVision_EyeBegin(); Motion_FlashesPlace();
+        NightVision_EyeBegin(); Motion_FlashesPlace(); FxTraceEyeBegin();
         oDraw(self, edx, viewport, blit, hitData, hitSize);
+        FxTraceEyeEnd(eye);
         VR_DualAfterDraw(eye);
     }
     VR_DualEnd();
@@ -2639,6 +2678,7 @@ static void __fastcall hkDrawActor(void* canvas, void* edx, void* actor, int wir
 {
     if (VR_ScopePass()) return;                                  // the scope's view: no gun, hands or overlays in it
     NightVision_NoteOverlay();                                   // (night vision's log: what's drawn before and after it)
+    FxTrace(" gun/body");
     if (actor && g_offLocation >= 0) {
         FVector loc; FRotator rot;
         char cls[96] = "Weapon";
@@ -2902,6 +2942,7 @@ static HelmetDraw_t oDrawHelmet = nullptr, oSetWorkingTarget = nullptr, oAccumul
 static void VisorPutBack();
 static void __fastcall hkDrawHelmet(void* self, void* edx, void* vp, void* ri)
 {
+    FxTrace(" helmet");
     if (!VR_ScopePass()) { NightVision_NoteHelmet(self); NightVision_BeforeHelmet(VR_Device()); }
     oDrawHelmet(self, edx, vp, ri);
     VisorPutBack();                                                // (the menus drawn after it see the player's own setting)
@@ -3049,7 +3090,9 @@ static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, 
 // (UFrameFX::AccumulateWorkingTarget: by 255 less FrameFX.Blur, the controller's Blur and the vision mode's MotionBlur -
 // the low-light mode has some). In VR the picture before is the other eye's (or the scope's view), so anything near - the
 // gun in your hand - showed twice, a ghost of it beside it. In VR each picture replaces the one before: those three are
-// 0 for that pass, and put back after it.
+// 0 for that pass, and put back after it. v156: for each of the frame effects' passes, not just that one - v155 left
+// them out of it alone and the low-light mode still showed the gun twice, so one of the others reads them too (the
+// last, DrawAccumulator, may blend the picture over what's on the screen by them: there, the other eye's).
 struct AccumNoBlur {
     uint8_t* b1 = nullptr; uint8_t v1 = 0;     // FrameFX.Blur
     uint8_t* b2 = nullptr; uint8_t v2 = 0;     // its VisionMode's MotionBlur
@@ -3082,28 +3125,65 @@ struct AccumNoBlur {
     }
     ~AccumNoBlur() { if (b1) *b1 = v1; if (b2) *b2 = v2; if (b3) *b3 = v3; }
 };
+void UE2_LogProps(void* obj, const char* what);
 static void __fastcall hkSetWorkingTarget(void* self, void* edx, void* vp, void* ri)
 {
-    oSetWorkingTarget(self, edx, vp, ri);
+    {
+        AccumNoBlur nb(self, vp);
+        oSetWorkingTarget(self, edx, vp, ri);
+    }
     IDirect3DDevice9* dev = VR_Device();
-    if (!dev || VR_ScopePass()) return;
+    if (!dev || VR_ScopePass()) { FxTrace(" SetWorkingTarget"); return; }
     IDirect3DSurface9* rt = nullptr; IDirect3DSurface9* bb = nullptr;
     bool off = false;
     if (SUCCEEDED(dev->GetRenderTarget(0, &rt)) && rt) {
         if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) { off = rt != bb; bb->Release(); }
         rt->Release();
     }
+    FxTrace(" SetWorkingTarget(%s)", off ? "off-screen" : "screen");
     NightVision_WorkingTarget(off);
 }
 static void __fastcall hkAccumulateWT(void* self, void* edx, void* vp, void* ri)
 {
     if (!VR_ScopePass()) NightVision_FrameFxWorld();
-    if (NightVision_SkipFrameFx()) return;
+    if (NightVision_SkipFrameFx()) { FxTrace(" Accumulate(left out)"); return; }
+    static bool dumped = false;                                    // (the low-light mode's frame effects, once: what they have)
+    if (!dumped && NightVision_Wanted() && VR_Ready()) {
+        dumped = true;
+        UE2_LogProps(self, "the frame effects (FrameFX)");
+        static int oVM = -2; if (oVM == -2) oVM = UE2_PropOffsetIn("FrameFX", "VisionMode");
+        void* vm = oVM > 0 ? *(void**)((uint8_t*)self + oVM) : nullptr;
+        if (vm && LooksLikeUObject(vm)) UE2_LogProps(vm, "their vision mode");
+    }
+    FxTrace(" Accumulate");
     AccumNoBlur nb(self, vp);                                      // (each eye's picture on its own: see AccumNoBlur)
     oAccumulateWT(self, edx, vp, ri);
 }
-static void __fastcall hkMipWT(void* self, void* edx, void* vp, void* ri)        { if (!NightVision_SkipFrameFx()) oMipWT(self, edx, vp, ri); }
-static void __fastcall hkDrawAccum(void* self, void* edx, void* vp, void* ri)    { if (!NightVision_SkipFrameFx()) oDrawAccum(self, edx, vp, ri); }
+static void __fastcall hkMipWT(void* self, void* edx, void* vp, void* ri)
+{
+    if (NightVision_SkipFrameFx()) { FxTrace(" Mip(left out)"); return; }
+    FxTrace(" Mip");
+    AccumNoBlur nb(self, vp);
+    oMipWT(self, edx, vp, ri);
+}
+static void __fastcall hkDrawAccum(void* self, void* edx, void* vp, void* ri)
+{
+    if (NightVision_SkipFrameFx()) { FxTrace(" DrawAccumulator(left out)"); return; }
+    {
+        AccumNoBlur nb(self, vp);
+        oDrawAccum(self, edx, vp, ri);
+    }
+    if (g_fxTraceOn) {                                             // (how its last draw went onto the screen)
+        IDirect3DDevice9* dev = VR_Device();
+        DWORD ab = 99, sb = 99, db = 99, tf = 0, bf = 0;
+        if (dev) {
+            dev->GetRenderState(D3DRS_ALPHABLENDENABLE, &ab); dev->GetRenderState(D3DRS_SRCBLEND, &sb);
+            dev->GetRenderState(D3DRS_DESTBLEND, &db); dev->GetRenderState(D3DRS_TEXTUREFACTOR, &tf);
+            dev->GetRenderState(D3DRS_BLENDFACTOR, &bf);
+        }
+        FxTrace(" DrawAccumulator(blend %lu: src %lu dest %lu, texture factor %08lX, blend factor %08lX)", ab, sb, db, tf, bf);
+    }
+}
 typedef int (__fastcall* SubText_t)(void* self, void* edx, void* vp, void* pc, float a, float b, int c);
 static SubText_t oSubText = nullptr;
 static int __fastcall hkSubText(void* self, void* edx, void* vp, void* pc, float a, float b, int c)
@@ -4009,6 +4089,80 @@ static void FindMouseVars()
         }
     }
     if (!g_nmv) Log("Menus' mouse: no MouseX / MouseY pair - only the Windows cursor is moved");
+}
+// ---- for the log: an object's properties - each one its class and its parents declare (not Object's), by where it sits
+// in the object, with what it holds now. To see what else a native pass of the game's could be reading (v156: the
+// low-light mode's frame effects). Walks the object table once for the properties (their Outer: the class).
+void UE2_LogProps(void* obj, const char* what)
+{
+    if (!obj || !LooksLikeUObject(obj) || !g_objTable || !pGetName || !LearnPropSlot()) return;
+    UE2_LearnClassClass(obj);
+    void* cls = *(void**)((uint8_t*)obj + 0x24);
+    LearnSuper(cls);
+    void* chain[16]; int nc = 0;
+    for (void* c = cls; c && nc < 16 && LooksLikeUObject(c); ) {
+        const char* cn = pGetName((UObjectPtr)c, nullptr);
+        if (cn && !strcmp(cn, "Object")) break;
+        chain[nc++] = c;
+        if (g_offSuper < 0) break;
+        c = *(void**)((uint8_t*)c + g_offSuper);
+    }
+    const bool bools = LearnBoolMaskSlot();
+    struct P { int off; uint8_t* p; };
+    static P ps[200];
+    int np = 0;
+    void** d = g_objTable->data;
+    const int n = g_objTable->num & 0x1FFFFFFF;
+    for (int i = 0; i < n && np < 200; ++i) {
+        uint8_t* o = (uint8_t*)d[i];
+        if (!o || IsBadReadPtr(o, 0x60)) continue;
+        void* outer = *(void**)(o + 0x18);
+        bool mine = false;
+        for (int k = 0; k < nc && !mine; ++k) mine = outer == chain[k];
+        if (!mine) continue;
+        void* oc = *(void**)(o + 0x24);
+        const char* ocn = oc && !IsBadReadPtr(oc, 0x28) ? pGetName((UObjectPtr)oc, nullptr) : nullptr;
+        if (!ocn) continue;
+        const size_t l = strlen(ocn);
+        if (l < 8 || strcmp(ocn + l - 8, "Property") != 0) continue;
+        int j = np++;
+        const int off = ReadSlot(o);
+        while (j > 0 && ps[j - 1].off > off) { ps[j] = ps[j - 1]; --j; }       // (by where each sits)
+        ps[j].off = off; ps[j].p = o;
+    }
+    const char* cname = pGetName((UObjectPtr)cls, nullptr);
+    Log("Properties of %s ('%s', a %s): %d", what, UE2_ObjName(obj) ? UE2_ObjName(obj) : "?", cname ? cname : "?", np);
+    char line[600]; int ll = 0;
+    for (int i = 0; i < np; ++i) {
+        uint8_t* pr = ps[i].p;
+        const int off = ps[i].off;
+        const char* pn = pGetName((UObjectPtr)pr, nullptr);
+        const char* kind = pGetName((UObjectPtr)*(void**)(pr + 0x24), nullptr);
+        char val[96] = "?";
+        uint8_t* at = (uint8_t*)obj + off;
+        if (off < 0x24 || off > 0x4000 || IsBadReadPtr(at, 4)) snprintf(val, sizeof(val), "(unreadable)");
+        else if (!strcmp(kind, "ByteProperty")) snprintf(val, sizeof(val), "%u", at[0]);
+        else if (!strcmp(kind, "IntProperty")) snprintf(val, sizeof(val), "%d", *(int*)at);
+        else if (!strcmp(kind, "FloatProperty")) snprintf(val, sizeof(val), "%g", *(float*)at);
+        else if (!strcmp(kind, "BoolProperty")) {
+            if (bools) {
+                const uint32_t m = g_boolIndexForm ? (1u << (pr[g_boolMaskSlot] & 31)) : *(uint32_t*)(pr + g_boolMaskSlot);
+                snprintf(val, sizeof(val), "%s", (*(uint32_t*)at & m) ? "true" : "false");
+            } else snprintf(val, sizeof(val), "dword %08X", *(uint32_t*)at);
+        } else if (!strcmp(kind, "ObjectProperty") || !strcmp(kind, "ClassProperty")) {
+            void* v = *(void**)at;
+            const char* vn = v && LooksLikeUObject(v) ? pGetName((UObjectPtr)v, nullptr) : nullptr;
+            snprintf(val, sizeof(val), "%s", v ? (vn ? vn : "(not an object)") : "none");
+        } else if (!strcmp(kind, "ArrayProperty")) snprintf(val, sizeof(val), "[%d]", IsBadReadPtr(at, 8) ? -1 : *(int*)(at + 4));
+        else if (!strcmp(kind, "StructProperty") && !IsBadReadPtr(at, 16)) {
+            const uint32_t* w = (const uint32_t*)at; const float* f = (const float*)at;
+            snprintf(val, sizeof(val), "{%08X %08X %08X %08X | %g %g %g}", w[0], w[1], w[2], w[3], f[0], f[1], f[2]);
+        } else snprintf(val, sizeof(val), "(%s)", kind ? kind : "?");
+        int k = snprintf(line + ll, sizeof(line) - ll, "%s%s +0x%X = %s", ll ? ", " : "", pn ? pn : "?", off, val);
+        if (k > 0) ll += k;
+        if (ll > (int)sizeof(line) - 1) ll = (int)sizeof(line) - 1;
+        if (ll > 420 || i == np - 1) { Log("  %s", line); ll = 0; line[0] = 0; }
+    }
 }
 // The objects a pair is written on: the focused menu, the viewport, or (scanned now and then) whatever objects of its class.
 static int MouseTargets(MouseVar& m, void** out)

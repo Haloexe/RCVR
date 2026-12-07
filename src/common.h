@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v155"
+#define RCVR_VERSION "v156"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -63,7 +63,8 @@ struct Config {
     bool  aimFollowsGun      = true;   // the aim turns with the gun's own calibration (F12): shots go down the barrel you see
     float boltHide           = 100.0f; // your laser bolts hidden until this far out of the muzzle, % of how far their streak reaches; 0 = off
     bool  shotsDownBarrel    = true;   // the game's own shots turned straight down the barrel (it aims them at what your eye's line hits)
-    bool  boltCarry          = true;   // a laser bolt waiting at the muzzle before it flies moves with you (it leaves your gun as you strafe)
+    bool  boltFullSpeed      = true;   // your laser bolts sent off at their full speed (they start slow and speed up: as you strafe they fell back)
+    bool  boltFromGun        = true;   // as you move, each bolt drawn leaving the gun you hold, easing onto its own path (drawing only)
     float aimConvergence     = 1000.f; // Unreal units: shots from the eye cross the barrel line at this distance (fallback)
     float muzzleForward      = 30.0f;  // Unreal units from the hand to the muzzle along the barrel
     bool  snapTurn           = true;   // right stick: snap turn (else smooth)
@@ -513,6 +514,7 @@ void  NightVision_BeforeHelmet(IDirect3DDevice9* dev);   // draw it into the pic
 void  NightVision_AtCapture(IDirect3DDevice9* dev);   // ...or at the end of the eye, if the helmet didn't come
 void  NightVision_OnDeviceReset();
 void  NightVision_NoteOverlay();                       // an overlay actor drawn (your gun, the body): for the log
+bool  NightVision_Wanted();                           // the game's in its low-light mode (and RCVR's night vision is on)
 void  VR_HudEyeMap(float c[4]);                       // vr.cpp: the helmet HUD's canvas in this eye (NDC: c0 x + c2, c1 y + c3)
 void  Scope_DrawLens(IDirect3DDevice9* dev, const float eye[3]);   // inside Hands_Draw: world, view, projection set
 void  Scope_OnDeviceReset();

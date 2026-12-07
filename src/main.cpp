@@ -111,7 +111,8 @@ void LoadConfig(const char* ini)
     c.boltHide           = IniFloat(ini, "BoltHide",           c.boltHide);
     if (!(c.boltHide >= 0.0f)) c.boltHide = 0.0f; if (c.boltHide > 300.0f) c.boltHide = 300.0f;
     c.shotsDownBarrel    = IniBool (ini, "ShotsDownBarrel",    c.shotsDownBarrel);
-    c.boltCarry          = IniBool (ini, "BoltCarry",          c.boltCarry);
+    c.boltFullSpeed      = IniBool (ini, "BoltFullSpeed",      c.boltFullSpeed);
+    c.boltFromGun        = IniBool (ini, "BoltFromGun",        c.boltFromGun);
     c.aimConvergence     = IniFloat(ini, "AimConvergence",     c.aimConvergence);
     c.muzzleForward      = IniFloat(ini, "MuzzleForward",      c.muzzleForward);
     c.snapTurn           = IniBool (ini, "SnapTurn",           c.snapTurn);
