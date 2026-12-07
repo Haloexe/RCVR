@@ -332,8 +332,11 @@ void LoadConfig(const char* ini)
         strncat(userIni, "user.ini", sizeof(userIni) - strlen(userIni) - 1);
         char b[64] = "";
         GetPrivateProfileStringA("Engine.Input", "Minus", "", b, sizeof(b), userIni);
-        if (b[0]) Log("Weapon spawner key: the game also has - bound to '%s' (user.ini [Engine.Input] Minus=) - clear that binding, "
-                      "or set WeaponMenuKey in rcvr.ini to another key", b);
+        if (b[0] && _stricmp(b, "ShrinkHUD") == 0)            // (v158: set aside in the running game - bindings.cpp SpawnerKeyFree)
+            Log("Weapon spawner key: the game has - bound to 'ShrinkHUD' (user.ini [Engine.Input] Minus=) - RCVR sets that "
+                "aside in the game once it's running, so - opens the spawner and doesn't shrink the HUD");
+        else if (b[0]) Log("Weapon spawner key: the game also has - bound to '%s' (user.ini [Engine.Input] Minus=) - it runs as "
+                           "well when - opens the spawner: clear that binding, or set WeaponMenuKey in rcvr.ini to another key", b);
         else Log("Weapon spawner: the - key opens it (the game has nothing on that key)");
     }
 }

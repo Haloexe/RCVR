@@ -4345,6 +4345,19 @@ bool UE2_KeyBinding(int ik, char* out, int outLen)
     if (ik <= 0 || ik > 0xFE || outLen < 2 || !FindInputObj()) return false;
     return ReadAnsiFString((uint8_t*)g_inObj + g_inBase + ik * 8, out, outLen);
 }
+// (v158) Key `ik`'s command emptied in the game's input object, as an empty line in User.ini would leave it: the
+// string's length set to nothing (its memory stays the engine's, to reuse or free). In the running game: RCVR doesn't
+// write User.ini (should the game save its bindings meanwhile - its Controls menu - that key is saved empty too).
+// False while the game's input can't be reached.
+bool UE2_ClearKeyBinding(int ik)
+{
+    if (ik <= 0 || ik > 0xFE || !FindInputObj()) return false;
+    uint8_t* p = (uint8_t*)g_inObj + g_inBase + ik * 8;
+    if (IsBadWritePtr(p, 8)) return false;
+    volatile int* num = (volatile int*)(p + 4);
+    *num = *num & ~0x1FFFFFFF;                                   // (the count's top bits, the engine's own, kept)
+    return true;
+}
 
 // ---- the laser as the game's mouse (laser.cpp). MouseX / MouseY under the dot put a click in the right place (a press
 // looks for the button under them: AMenuBase's mouse-down calls HandleMouseMove(false)), but a menu only draws its

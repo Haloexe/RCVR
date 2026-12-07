@@ -139,6 +139,10 @@ The sticks still move through menus, A selects and B goes back. After the
 stick has moved through a menu, move the dot again to bring the arrow back. To
 turn the laser off, use "Laser pointer in menus" in the RCVR menu.
 
+If another program's window is in front of the game's on your PC (it often is
+as the game starts), your first click brings the game's window to the front
+and then goes through. A button brings it forward too: press it again.
+
 
 YOUR GEAR
 ---------
@@ -246,6 +250,12 @@ name in it - look a log over before posting it publicly.
   "Exact per-eye view" (VIEW) was on with the game's Bloom or Blur on.
   Since v157 it's set aside by itself while they're on. Before that:
   RCVR menu > VIEW > "Restore recommended view settings".
+- Clicks and buttons do nothing at the start until you bring the game
+  forward on the desktop: update to v158 (your first click or button now
+  brings it to the front). If it still stays behind, the log's "Window:"
+  line says why; Alt+Tab to the game, or click it on the desktop.
+- Opening the weapon spawner (the - key) also shrinks the HUD: update to
+  v158. It sets the game's own ShrinkHUD on that key aside while it runs.
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.

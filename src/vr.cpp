@@ -562,6 +562,27 @@ const vr::TrackedDevicePose_t* VR_Poses()    { return g_allPoses; }
 void  VR_RecenterBasis(float& yaw0, float pos0[3]) { yaw0 = g_yaw0; pos0[0] = g_pos0[0]; pos0[1] = g_pos0[1]; pos0[2] = g_pos0[2]; }
 bool  VR_RecenterValid() { return !g_recenterPending; }
 bool VR_Ready()    { return g_active; }
+// (v158) The headset on someone's head, as far as SteamVR can tell: false only when it says the headset is idle or in
+// standby (its proximity sensor, or no movement for 10 s). What it can't tell counts as in use. `level` gets its word.
+bool VR_HeadsetInUse(const char** level)
+{
+    const char* l = "not running";
+    bool use = false;
+    if (g_active && g_hmd) {
+        switch (g_hmd->GetTrackedDeviceActivityLevel(vr::k_unTrackedDeviceIndex_Hmd)) {
+        case vr::k_EDeviceActivityLevel_Idle:         l = "idle"; break;
+        case vr::k_EDeviceActivityLevel_Idle_Timeout: l = "idle"; break;
+        case vr::k_EDeviceActivityLevel_Standby:      l = "in standby"; break;
+        case vr::k_EDeviceActivityLevel_UserInteraction:
+        case vr::k_EDeviceActivityLevel_UserInteraction_Timeout: l = "in use"; use = true; break;
+        default:                                      l = "unknown"; use = true; break;
+        }
+    }
+    if (level) *level = l;
+    return use;
+}
+// (v158) The controllers are the game's: false while SteamVR gives them to something else (its dashboard).
+bool VR_InputAvailable() { return g_active && g_hmd && g_hmd->IsInputAvailable(); }
 
 bool VR_Init()
 {

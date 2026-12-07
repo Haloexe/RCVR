@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v157"
+#define RCVR_VERSION "v158"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -267,6 +267,9 @@ bool VR_Init();                                 // vr.cpp
 void VR_Shutdown();
 bool VR_IsActive();                             // VR running and head tracking on
 bool VR_Ready();                                // VR running
+bool VR_HeadsetInUse(const char** level = nullptr);   // vr.cpp (v158): false only when SteamVR says the headset is idle / in standby
+bool VR_InputAvailable();                       // vr.cpp (v158): false while SteamVR gives the controllers to something else
+void RCVR_BringGameToFront(const char* why);    // motion.cpp (v158): the game's window to the front, for a click or button meant for it
 void VR_ApplyToCamera(FVector& loc, FRotator& rot);   // called from the PlayerCalcView hook
 bool VR_OnPresent(IDirect3DDevice9* dev);             // before the real Present; false = skip it
 void VR_OnDeviceCreated(IDirect3DDevice9* dev);

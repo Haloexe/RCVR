@@ -328,11 +328,76 @@ static INPUT  g_inQ[256];
 static int    g_inHead = 0, g_inTail = 0;
 static volatile LONG g_inSlowUs = 0, g_inSent = 0;   // the slowest SendInput (us) and the count, since the game thread looked
 static bool   g_inFailed = false;
+
+// ---- (v158) The game's window to the front. RCVR sends no key or click while another window is in front (Windows
+// would hand them to it), and at the start of a session another often was: something else had the front as the game
+// started (Steam, SteamVR, the headset's desktop app), and a game in fullscreen was even minimized. In the logs the
+// laser's clicks and the controller's buttons did nothing for 8 to 24 s, until the player brought the game forward on
+// the desktop. Now a click or a button meant for the game brings its window to the front first, as clicking it on the
+// taskbar does. Windows lets a program do that only in some cases, so this thread (never the game's: the game's window
+// gets the news between its frames) asks with its input joined for a moment to the window in front - Windows then takes
+// the request as that window's own - or, if Windows still refuses, right after an Alt key press (to the window in
+// front), which lets a window come forward as Alt+Tab does. Only while SteamVR says the headset is in use: never for a controller knocked on the desk while
+// someone types in another program. The press that asked is dropped; the laser's click waits for the window (laser.cpp).
+static volatile LONG g_frontWanted = 0, g_frontDone = 0;   // asked of this thread / its answer is in g_frontMsg
+static char g_frontWhy[96], g_frontMsg[320];
+static void ProgramOf(HWND h, char* out, size_t n)          // the program a window is from: its file's name, nothing more
+{
+    snprintf(out, n, "%s", h ? "another program" : "no window");
+    if (!h) return;
+    DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+    HANDLE p = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!p) return;
+    char path[MAX_PATH]; DWORD len = MAX_PATH;
+    if (QueryFullProcessImageNameA(p, 0, path, &len)) { const char* b = strrchr(path, '\\'); snprintf(out, n, "%s", b ? b + 1 : path); }
+    CloseHandle(p);
+}
+static void FrontNow()                                       // (the keys' thread)
+{
+    HWND w = RCVR_GameWindow();
+    if (!w || !IsWindow(w) || GameHasFocus()) return;
+    if (HWND top = GetAncestor(w, GA_ROOT)) w = top;         // (the window Windows puts in front: the game's top one)
+    HWND fg = GetForegroundWindow();
+    char who[80]; ProgramOf(fg, who, sizeof(who));
+    const bool mini = IsIconic(w) != 0;
+    DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
+    const bool joined = fgThread && fgThread != me && AttachThreadInput(me, fgThread, TRUE);
+    BOOL ok = SetForegroundWindow(w);
+    if (joined) AttachThreadInput(me, fgThread, FALSE);
+    bool alt = false;
+    if (!ok) {                                               // (refused - the front hasn't moved: once more, straight after an
+        alt = true;                                          //  Alt press, both its halves to the window in front)
+        INPUT k[2] = {};
+        k[0].type = k[1].type = INPUT_KEYBOARD;
+        k[0].ki.wVk = k[1].ki.wVk = VK_MENU;
+        k[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, k, sizeof(INPUT));
+        ok = SetForegroundWindow(w);
+    }
+    bool front = false;
+    if (ok) {
+        if (mini) ShowWindowAsync(w, SW_RESTORE);            // (a game in fullscreen comes back from the taskbar)
+        for (int i = 0; i < 25 && !(front = GameHasFocus()); ++i) Sleep(20);   // (the game's thread takes it in between
+    }                                                        //  its frames: up to half a second to see it there)
+    if (front)
+        snprintf(g_frontMsg, sizeof(g_frontMsg), "Window: the game's window brought to the front for %s - %s had the front%s%s",
+                 g_frontWhy, who, mini ? ", the game's window was minimized" : "",
+                 alt ? " (Windows let it through after an Alt key press)" : "");
+    else if (ok)
+        snprintf(g_frontMsg, sizeof(g_frontMsg), "Window: Windows took the request to bring the game's window to the front for %s "
+                 "(%s had the front%s), but it wasn't there half a second later", g_frontWhy, who, mini ? ", the game's window minimized" : "");
+    else
+        snprintf(g_frontMsg, sizeof(g_frontMsg), "Window: Windows didn't let the game's window come to the front for %s (%s has "
+                 "the front%s) - Alt+Tab to the game, or click it on the desktop", g_frontWhy, who, mini ? ", the game's window minimized" : "");
+    InterlockedExchange(&g_frontDone, 1);
+}
 static DWORD WINAPI InputMain(void*)
 {
     LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    MSG m; PeekMessageA(&m, nullptr, 0, 0, PM_NOREMOVE);     // (a message queue of its own: AttachThreadInput needs one)
     for (;;) {
         WaitForSingleObject(g_inWake, INFINITE);
+        if (InterlockedExchange(&g_frontWanted, 0)) FrontNow();
         for (;;) {
             INPUT in; bool have;
             EnterCriticalSection(&g_inCs);
@@ -353,7 +418,7 @@ static DWORD WINAPI InputMain(void*)
         }
     }
 }
-static void QueueInput(const INPUT& in)
+static bool InputThreadUp()
 {
     if (!g_inThread && !g_inFailed) {
         InitializeCriticalSection(&g_inCs);
@@ -362,6 +427,43 @@ static void QueueInput(const INPUT& in)
         if (!g_inThread) { g_inFailed = true; Log("Input: no thread of its own for the keys - sent from the game's thread"); }
         else { SetThreadPriority(g_inThread, THREAD_PRIORITY_ABOVE_NORMAL); Log("Input: keys and clicks go to Windows from a thread of their own"); }
     }
+    return g_inThread != nullptr;
+}
+void RCVR_BringGameToFront(const char* why)                 // (the game's thread; the keys' thread does it - see FrontNow)
+{
+    if (!RCVR_GameWindow() || GameHasFocus()) return;
+    static DWORD last = 0;
+    const DWORD now = GetTickCount();
+    if (last && now - last < 1500) return;                   // (one go at a time: Windows takes a moment)
+    last = now;
+    const char* level = "";
+    static int logs = 0;
+    if (!VR_HeadsetInUse(&level)) {
+        if (logs++ < 3) Log("Window: the game's window isn't in front - left where it is (%s): SteamVR says the headset is %s", why, level);
+        return;
+    }
+    if (!VR_InputAvailable()) {
+        if (logs++ < 3) Log("Window: the game's window isn't in front - left where it is (%s): SteamVR has given the controllers to "
+                            "something else (its dashboard)", why);
+        return;
+    }
+    if (!InputThreadUp()) {
+        if (logs++ < 3) Log("Window: the game's window isn't in front, and can't be brought there (%s): no thread of RCVR's to ask Windows", why);
+        return;
+    }
+    snprintf(g_frontWhy, sizeof(g_frontWhy), "%s", why);
+    InterlockedExchange(&g_frontWanted, 1);
+    SetEvent(g_inWake);
+}
+static void FrontLog()                                       // (the game's thread, each frame: the keys' thread's answer)
+{
+    if (!InterlockedExchange(&g_frontDone, 0)) return;
+    static int logs = 0;
+    if (logs++ < 12) Log("%s", g_frontMsg);
+}
+static void QueueInput(const INPUT& in)
+{
+    InputThreadUp();
     bool queued = false;
     if (g_inThread) {
         EnterCriticalSection(&g_inCs);
@@ -1618,6 +1720,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     g_moveOn = false;                                // (until the stick moves you below - not with the menu open...)
     if (!g_cfg.motionControls || !VR_Ready()) return;
     ServiceTaps();
+    FrontLog();                                      // (v158: whether the game's window came to the front when asked)
     if (!GameHasFocus()) ReleaseAll();
     if (Bindings_Update()) ReleaseAll();             // (a key RCVR presses moved with the game's own bindings: none left held)
 
@@ -1753,6 +1856,11 @@ void Motion_PumpInput(void* engine, void* viewport)
         return;
     }
 
+    // (v158) A button meant for the game while its window isn't in front: no key reaches the game then (RCVR sends
+    // none into another window), so the game's window is brought to the front instead - the press itself is dropped.
+    if (!GameHasFocus() && (eA.pressed || eB.pressed || eX.pressed || eY.pressed || eRTrig.pressed || eLTrig.pressed))
+        RCVR_BringGameToFront(VR_InScreenMode() ? "a controller button on the game's menu" : "a controller button");
+
     // ---- menus / loading screens: drive the menu with arrows / Enter / Escape
     static bool inMenu = false;
     if (VR_InScreenMode()) {
@@ -1761,6 +1869,7 @@ void Motion_PumpInput(void* engine, void* viewport)
         static DWORD nextRepeat = 0; static int lastDir = 0;
         float sx = fabsf(rx) > fabsf(lx) ? rx : lx, sy = fabsf(ry) > fabsf(ly) ? ry : ly;
         int dir = sy > 0.6f ? IK_Up : sy < -0.6f ? IK_Down : sx < -0.6f ? IK_Left : sx > 0.6f ? IK_Right : 0;
+        if (dir && dir != lastDir && !GameHasFocus()) RCVR_BringGameToFront("the stick on the game's menu");   // (v158, as above)
         DWORD now = GetTickCount();
         if (dir && (dir != lastDir || now >= nextRepeat)) {
             TapKey(dir); nextRepeat = now + (dir != lastDir ? 400 : 140);

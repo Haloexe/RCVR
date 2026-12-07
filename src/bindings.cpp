@@ -11,6 +11,7 @@
 #include <ctype.h>
 
 bool UE2_KeyBinding(int ik, char* out, int outLen);       // ue2.cpp: the game's command on that key now
+bool UE2_ClearKeyBinding(int ik);                           // ue2.cpp (v158): that key's command emptied in the running game
 const char* RCVR_Dir();                                     // main.cpp: the game's System folder
 
 int g_keyWalk = 0x10, g_keyOrder[4] = { 0x70, 0x71, 0x72, 0x73 }, g_keyNextWeapon = 0xEC, g_keyPrevWeapon = 0xED;
@@ -165,6 +166,35 @@ static bool Adopt(bool first)
     return changed;
 }
 
+// (v158) The weapon spawner on - (WeaponMenuKey, as it comes): out of the box the game has ShrinkHUD on that key, so
+// opening the spawner shrank the HUD as well, for anyone whose User.ini still has it - installing RCVR leaves the game's
+// files as they are. That one command is emptied in the running game, and again whenever the game reads its bindings
+// anew (a profile loaded): checked every 2 s. Anything else on - is the player's own choice and stays, with a word in
+// the log (WeaponMenuKey moves the spawner to another key).
+static void SpawnerKeyFree()
+{
+    const int kMinus = 0xBD;
+    if (g_cfg.weaponMenuKey != kMinus || g_cfg.menuKey == kMinus) return;
+    char cur[192];
+    if (!UE2_KeyBinding(kMinus, cur, sizeof(cur)) || !cur[0]) return;
+    static int cleared = 0;
+    static bool otherLogged = false;
+    if (SameCmd(cur, "ShrinkHUD")) {
+        if (UE2_ClearKeyBinding(kMinus) && cleared++ < 4) {
+            if (cleared == 1)
+                Log("Weapon spawner key: the game's own command on the - key (ShrinkHUD) set aside while RCVR runs, so - opens the "
+                    "weapon spawner and nothing else (User.ini left as it is; WeaponMenuKey in rcvr.ini moves the spawner to "
+                    "another key)");
+            else Log("Weapon spawner key: the game put ShrinkHUD back on the - key (it read its bindings anew) - set aside again");
+        }
+    } else if (!otherLogged) {
+        otherLogged = true;
+        char s[72]; Short(cur, s, sizeof(s));
+        Log("Weapon spawner key: your game's controls have '%s' on - too: it runs as well when - opens the spawner "
+            "(WeaponMenuKey in rcvr.ini moves the spawner to another key)", s);
+    }
+}
+
 bool Bindings_Update()
 {
     static DWORD next = 0, since = 0;
@@ -175,15 +205,16 @@ bool Bindings_Update()
     next = now + 2000;
     if (!since) since = now;
     if (!g_defRead) ReadDefaults();
-    if (!g_defOk) return false;
     char b[192];
     if (!UE2_KeyBinding(0x01, b, sizeof(b))) {               // (the game's input object not there, or not readable)
-        if (!failLogged && now - since > 60000) {
+        if (g_defOk && !failLogged && now - since > 60000) {
             failLogged = true;
             Log("Key bindings: the game's bindings couldn't be read - RCVR presses its own keys (rcvr.ini Key*)");
         }
         return false;
     }
+    SpawnerKeyFree();                                        // (v158; before the look below, which then sees it emptied)
+    if (!g_defOk) return false;
     unsigned h = 2166136261u;                                // every key's command: anything rebound changes it
     for (int ik = 1; ik <= 0xFE; ++ik) {
         if (!UE2_KeyBinding(ik, b, sizeof(b))) { h = (h ^ 0x7Fu) * 16777619u; continue; }   // (one that can't be read)
