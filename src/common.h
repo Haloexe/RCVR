@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v154"
+#define RCVR_VERSION "v155"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -57,9 +57,13 @@ struct Config {
     bool  motionControls     = true;   // hands, aiming and controller input
     bool  leftHanded         = false;  // gun in the left hand
     bool  twoHanded          = true;   // hold left grip near the gun to brace it with both hands
+    float twoHandReach       = 100.0f; // % of how far from the gun the other hand takes hold of it, and strays before it lets go
+    bool  twoHandKeep        = false;  // the other hand keeps hold of the gun until its grip is let go, however far it strays
     float aimPitch           = 0.0f;   // extra barrel pitch (degrees) on top of the controller's aim pose
     bool  aimFollowsGun      = true;   // the aim turns with the gun's own calibration (F12): shots go down the barrel you see
     float boltHide           = 100.0f; // your laser bolts hidden until this far out of the muzzle, % of how far their streak reaches; 0 = off
+    bool  shotsDownBarrel    = true;   // the game's own shots turned straight down the barrel (it aims them at what your eye's line hits)
+    bool  boltCarry          = true;   // a laser bolt waiting at the muzzle before it flies moves with you (it leaves your gun as you strafe)
     float aimConvergence     = 1000.f; // Unreal units: shots from the eye cross the barrel line at this distance (fallback)
     float muzzleForward      = 30.0f;  // Unreal units from the hand to the muzzle along the barrel
     bool  snapTurn           = true;   // right stick: snap turn (else smooth)
@@ -82,6 +86,7 @@ struct Config {
     float crosshairSize      = 1.0f;   // crosshair size multiplier
     float hudFov             = 55.0f;  // degrees the game's flat HUD is fitted into (0 = leave it as the game draws it)
     float hudUp              = 0.0f;   // degrees the fitted HUD is raised (+) or lowered (-)
+    float hudWidth           = 100.0f; // % of the HUD's own width: less pulls its left and right sides in towards the middle
     bool  hands              = true;   // draw gloves on both controllers
     bool  showBody           = false;  // experimental: your whole commando body under you (head hidden; arms into your gloves)
     int   bodyHands          = 1;      // full body's hands: 1 its own (the guns sized to fit them), 2 its own (guns sized
@@ -107,6 +112,7 @@ struct Config {
     bool  thirdPersonWeapon  = true;   // hold the weapon's third-person model (no arms) instead of the first-person arms+gun
     bool  thirdPersonMove    = true;   // move the 3P model with SetLocation/SetRotation while drawing (0 = memory writes only)
     float thirdPersonScale   = 0.45f;   // default size of third-person weapon models in the hand
+    float gunSize            = 1.0f;    // every gun in your hands and holsters this many times its own size
     float handScale          = 1.0f;   // glove size
     bool  commandoGloves     = true;
     bool  hideFrameFx        = true;   // skip full-screen frame-copy effects (they break in VR: the black square)
@@ -506,6 +512,7 @@ bool  NightVision_SkipFrameFx();                      // leave out the game's ow
 void  NightVision_BeforeHelmet(IDirect3DDevice9* dev);   // draw it into the picture before the helmet and its HUD
 void  NightVision_AtCapture(IDirect3DDevice9* dev);   // ...or at the end of the eye, if the helmet didn't come
 void  NightVision_OnDeviceReset();
+void  NightVision_NoteOverlay();                       // an overlay actor drawn (your gun, the body): for the log
 void  VR_HudEyeMap(float c[4]);                       // vr.cpp: the helmet HUD's canvas in this eye (NDC: c0 x + c2, c1 y + c3)
 void  Scope_DrawLens(IDirect3DDevice9* dev, const float eye[3]);   // inside Hands_Draw: world, view, projection set
 void  Scope_OnDeviceReset();

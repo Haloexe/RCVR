@@ -103,10 +103,15 @@ void LoadConfig(const char* ini)
     c.motionControls     = IniBool (ini, "MotionControls",     c.motionControls);
     c.leftHanded         = IniBool (ini, "LeftHanded",         c.leftHanded);
     c.twoHanded          = IniBool (ini, "TwoHanded",          c.twoHanded);
+    c.twoHandReach       = IniFloat(ini, "TwoHandReach",       c.twoHandReach);
+    if (!(c.twoHandReach >= 50.0f)) c.twoHandReach = 50.0f; if (c.twoHandReach > 400.0f) c.twoHandReach = 400.0f;
+    c.twoHandKeep        = IniBool (ini, "TwoHandKeep",        c.twoHandKeep);
     c.aimPitch           = IniFloat(ini, "AimPitch",           c.aimPitch);
     c.aimFollowsGun      = IniBool (ini, "AimFollowsGun",      c.aimFollowsGun);
     c.boltHide           = IniFloat(ini, "BoltHide",           c.boltHide);
     if (!(c.boltHide >= 0.0f)) c.boltHide = 0.0f; if (c.boltHide > 300.0f) c.boltHide = 300.0f;
+    c.shotsDownBarrel    = IniBool (ini, "ShotsDownBarrel",    c.shotsDownBarrel);
+    c.boltCarry          = IniBool (ini, "BoltCarry",          c.boltCarry);
     c.aimConvergence     = IniFloat(ini, "AimConvergence",     c.aimConvergence);
     c.muzzleForward      = IniFloat(ini, "MuzzleForward",      c.muzzleForward);
     c.snapTurn           = IniBool (ini, "SnapTurn",           c.snapTurn);
@@ -131,6 +136,8 @@ void LoadConfig(const char* ini)
     c.crosshairSize      = IniFloat(ini, "CrosshairSize",      c.crosshairSize);
     c.hudFov             = IniFloat(ini, "HudFov",             c.hudFov);
     c.hudUp              = IniFloat(ini, "HudUp",              c.hudUp);
+    c.hudWidth           = IniFloat(ini, "HudWidth",           c.hudWidth);
+    if (!(c.hudWidth >= 30.0f)) c.hudWidth = 30.0f; if (c.hudWidth > 150.0f) c.hudWidth = 150.0f;
     c.hands              = IniBool (ini, "Hands",              c.hands);
     c.thirdPersonWeapon  = IniBool (ini, "ThirdPersonWeapon",  c.thirdPersonWeapon);
     c.showBody           = IniBool (ini, "ShowBody",           c.showBody);
@@ -288,6 +295,8 @@ void LoadConfig(const char* ini)
     c.wristBack          = IniFloat(ini, "WristBack",          c.wristBack);
     c.thirdPersonMove    = IniBool (ini, "ThirdPersonMove",    c.thirdPersonMove);
     c.thirdPersonScale   = IniFloat(ini, "ThirdPersonScale",   c.thirdPersonScale);
+    c.gunSize            = IniFloat(ini, "GunSize",            c.gunSize);
+    if (!(c.gunSize >= 0.5f)) c.gunSize = 0.5f; if (c.gunSize > 2.0f) c.gunSize = 2.0f;
     c.supportUp          = IniFloat(ini, "SupportHandUp",      c.supportUp);
     c.supportSide        = IniFloat(ini, "SupportHandSide",    c.supportSide);
     c.handScale          = IniFloat(ini, "HandScale",          c.handScale);

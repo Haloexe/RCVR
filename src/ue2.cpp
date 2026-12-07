@@ -2638,6 +2638,7 @@ static void DrawHeadLocked(void* canvas, void* edx, void* a, const char* cls, in
 static void __fastcall hkDrawActor(void* canvas, void* edx, void* actor, int wire, int clearZ, float fov)
 {
     if (VR_ScopePass()) return;                                  // the scope's view: no gun, hands or overlays in it
+    NightVision_NoteOverlay();                                   // (night vision's log: what's drawn before and after it)
     if (actor && g_offLocation >= 0) {
         FVector loc; FRotator rot;
         char cls[96] = "Weapon";
@@ -2785,6 +2786,7 @@ static void __fastcall hkDrawActor(void* canvas, void* edx, void* actor, int wir
 // (24 bytes each: x, y, z, colour, u, v; count in the low 29 bits of +0xA4) and its screen
 // matrix at +0x60 (2/W ... -2/H, centre in the translation row). World-anchored labels (squad
 // names over their heads, target brackets, marker icons) are drawn elsewhere and stay put.
+extern bool     g_rcvrOwnDraw;         // (vr.cpp: RCVR drawing its own pixels - nothing of the game's to move)
 static int      g_hudScope = 0;        // inside UHelmet::DrawHUD (or the subtitles)
 static bool     g_visorPass = false;   // this view's HUD goes onto the game's own 3D visor (GameVisor=1, its option on): as
                                        // the game lays it out - the visor is drawn at its own size (hkActorScene)
@@ -2805,6 +2807,9 @@ static void HudMoveVerts(void* cu, int start)
     float cx = -M[12] / m00, cy = -M[13] / m11;            // pixel that lands on the screen centre
     if (!(cx > 0.2f * W && cx < 0.8f * W)) cx = 0.5f * W;
     if (!(cy > 0.2f * H && cy < 0.8f * H)) cy = 0.5f * H;
+    // HUD width (v155): its left and right sides brought in towards the middle (or out), its height as it is
+    const float wk = g_cfg.hudWidth > 1.0f && VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass() ? g_cfg.hudWidth * 0.01f : 1.0f;
+    bool onVisor = false;
     if (g_visorPass) {                                       // the HUD drawn onto the game's visor: its own layout
         IDirect3DDevice9* dev = VR_Device();                 // (into the frame effects' texture - not the screen: a level
         IDirect3DSurface9* rt = nullptr; IDirect3DSurface9* bb = nullptr;   //  or a moment without the visor draws it flat)
@@ -2813,10 +2818,9 @@ static void HudMoveVerts(void* cu, int start)
             if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) { offscreen = rt != bb; bb->Release(); }
             rt->Release();
         }
-        if (offscreen) return;
+        if (offscreen && fabsf(wk - 1.0f) < 0.005f) return;   // (as the game lays it out)
+        onVisor = offscreen;
     }
-    float sx, sy, dy;
-    if (!VR_HudCanvasMap(W, H, sx, sy, dy)) return;
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     for (int i = start; i < n; ++i) {
         const float* p = (const float*)(d + (size_t)i * 24);
@@ -2828,6 +2832,17 @@ static void HudMoveVerts(void* cu, int start)
         if (nFull++ == 0) Log("Helmet HUD: full-view layer left in place (%.0fx%.0f)", x1 - x0, y1 - y0);
         return;
     }
+    if (onVisor) {                                           // on the visor: only brought in (or out) across it
+        static int logs = 0; static float lastW = -1.0f;
+        if (wk != lastW && logs++ < 6) { lastW = wk; Log("Helmet HUD: its readouts on the game's visor brought to %.0f%% of their width (HUD width)", wk * 100.0f); }
+        for (int i = start; i < n; ++i) { float* p = (float*)(d + (size_t)i * 24); p[0] = cx + (p[0] - cx) * wk; }
+        return;
+    }
+    float sx, sy, dy;
+    if (!VR_HudCanvasMap(W, H, sx, sy, dy)) {                // (HUD size 0: as the game lays it out - HUD width still)
+        if (fabsf(wk - 1.0f) < 0.005f || g_cfg.hudFov > 1.0f || g_rcvrOwnDraw) return;
+        sx = wk; sy = 1.0f; dy = 0.0f;
+    } else sx *= wk;
     static int nLog = 0;
     if (nLog == 0) Log("Helmet HUD: fitted into the centre of the view (canvas %.0fx%.0f, scale %.2f x %.2f, raised %.0f px)",
                        W, H, sx, sy, -dy);

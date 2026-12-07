@@ -225,6 +225,16 @@ name in it - look a log over before posting it publicly.
 - No muzzle flash on the second pistol when dual wielding: since v154 each
   left shot makes the pistol's own flash at the left muzzle. If there's
   still none, send the log (the "Muzzle flash:" lines).
+- Shots seem to come from beside you as you strafe: since v155 your shots
+  fly straight down the barrel ("Shots straight down the barrel") and a
+  bolt waiting at the muzzle moves with you until it sets off ("Bolts leave
+  with you"), both under WEAPONS.
+- Gun too big or small: "Gun size (every gun)" (WEAPONS) sizes them all,
+  "Held gun size" just the one in your hand.
+- Your other hand won't take hold of the gun, or lets go: "Two-handed
+  reach" (WEAPONS) makes the zone bigger; "Two-handed: keep hold" keeps
+  hold until you let go of the grip.
+- HUD readouts too far out to the sides: "HUD width" (VIEW) brings them in.
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.
