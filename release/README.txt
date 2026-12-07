@@ -55,7 +55,9 @@ If a box says d3dx9_43.dll is missing, install the DirectX End-User Runtime
 from Microsoft's website.
 
 Updating to a newer RCVR: copy just the new d3d8.dll over the old one. Keep
-your rcvr.ini: it holds your settings.
+your rcvr.ini: it holds your settings. Don't copy someone else's rcvr.ini
+over yours: settings that suit their PC and headset can break the picture
+on yours.
 
 Uninstalling: delete d3d8.dll, openvr_api.dll and rcvr.ini from
 GameData\System.
@@ -136,6 +138,10 @@ points) away either way.
 The sticks still move through menus, A selects and B goes back. After the
 stick has moved through a menu, move the dot again to bring the arrow back. To
 turn the laser off, use "Laser pointer in menus" in the RCVR menu.
+
+If another program's window is in front of the game's on your PC (it often is
+as the game starts), your first click brings the game's window to the front
+and then goes through. A button brings it forward too: press it again.
 
 
 YOUR GEAR
@@ -225,6 +231,31 @@ name in it - look a log over before posting it publicly.
 - No muzzle flash on the second pistol when dual wielding: since v154 each
   left shot makes the pistol's own flash at the left muzzle. If there's
   still none, send the log (the "Muzzle flash:" lines).
+- Shots seem to come from beside you as you strafe: since v157 your shots
+  fly straight down the barrel from the first ("Shots straight down the
+  barrel"), your bolts leave at their full speed ("Bolts at full speed"),
+  and as you move each one is drawn leaving the gun you hold ("Bolts drawn
+  from your gun"), all under WEAPONS.
+- Gun too big or small: "Gun size (every gun)" (WEAPONS) sizes them all,
+  "Held gun size" just the one in your hand.
+- Your other hand won't take hold of the gun, or lets go: "Two-handed
+  reach" (WEAPONS) makes the zone bigger; "Two-handed: keep hold" keeps
+  hold until you let go of the grip.
+- HUD readouts too far out to the sides: "HUD width" (VIEW) brings them in.
+- Night vision's depth looks off, or your gun and body show twice in it:
+  update to v157. With the game's Bloom or Blur on, the game showed each
+  eye the other eye's (blurred) picture; each eye now gets its own, sharp
+  ("Game's vision blur" off, VIEW).
+- The picture is zoomed, displaced or doubled as soon as a level loads:
+  "Exact per-eye view" (VIEW) was on with the game's Bloom or Blur on.
+  Since v157 it's set aside by itself while they're on. Before that:
+  RCVR menu > VIEW > "Restore recommended view settings".
+- Clicks and buttons do nothing at the start until you bring the game
+  forward on the desktop: update to v158 (your first click or button now
+  brings it to the front). If it still stays behind, the log's "Window:"
+  line says why; Alt+Tab to the game, or click it on the desktop.
+- Opening the weapon spawner (the - key) also shrinks the HUD: update to
+  v158. It sets the game's own ShrinkHUD on that key aside while it runs.
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.

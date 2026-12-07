@@ -459,6 +459,13 @@ static void LogGameWindow(unsigned bw, unsigned bh)
 static bool   g_btnDown = false;           // the game's left button, held for the laser's trigger
 static double g_screenSince = -1.0;        // when the laser came onto the game's menu (the diagnostics' clock)
 static int    g_diag = 0;
+// (v158) A click while the game's window isn't in front isn't refused any more: the window is brought to the front
+// (motion.cpp RCVR_BringGameToFront), and the click waits for it - sent once the window has been in front a moment
+// (a game in fullscreen comes back from the taskbar first), at the dot as it is then. Given up after 4 s, or when the
+// laser leaves the menu.
+static bool   g_clickWaits = false;
+static double g_clickAskedT = 0.0, g_frontSinceT = -1.0;
+static double g_clickHoldT = 0.0;          // a click sent late is held down until then (as the keys' taps: not missed)
 static void ScreenButton(bool down)
 {
     if (down == g_btnDown) return;
@@ -468,15 +475,43 @@ static void ScreenButton(bool down)
         HWND under = WindowFromPoint(cur);
         DWORD pid = 0;
         if (under) GetWindowThreadProcessId(under, &pid);
-        if (!OursForeground() || pid != GetCurrentProcessId()) {
+        if (!OursForeground()) {
+            if (!g_clickWaits) { g_clickWaits = true; g_clickAskedT = Secs(); g_frontSinceT = -1.0; }
+            RCVR_BringGameToFront("the laser's click on the game's menu");
+            return;
+        }
+        if (pid != GetCurrentProcessId()) {
             static int logs = 0;
-            if (logs++ < 5) Log("Laser: click not sent - %s", !OursForeground() ? "the game's window isn't in front"
-                                                                               : "another window is over the game's at that spot");
+            if (logs++ < 5) Log("Laser: click not sent - another window is over the game's at that spot");
             return;
         }
     }
     Motion_MenuClick(down);
     g_btnDown = down;
+}
+// (v158) each frame the laser is on the game's menu: the waiting click, sent once the game's window is in front
+static void ClickWaiting(bool atDot, int hand)
+{
+    if (!g_clickWaits || g_btnDown) return;
+    const double t = Secs();
+    static int logs = 0;
+    if (OursForeground()) {
+        if (g_frontSinceT < 0.0) g_frontSinceT = t;
+        if (atDot && t - g_frontSinceT >= 0.2) {             // (the cursor is at the dot: ScreenLaser put it there)
+            g_clickWaits = false;
+            ScreenButton(true);
+            g_clickHoldT = t + 0.08;
+            if (g_btnDown) {
+                Motion_LaserTick(hand, 1600);
+                if (logs++ < 6) Log("Laser: the click sent once the game's window was in front (%.1f s after the trigger)", t - g_clickAskedT);
+            }
+            return;
+        }
+    } else g_frontSinceT = -1.0;
+    if (t - g_clickAskedT > 4.0) {
+        g_clickWaits = false;
+        if (logs++ < 6) Log("Laser: a click dropped - the game's window didn't come to the front within 4 s (the 'Window:' line says why)");
+    }
 }
 // ---- the laser as the game's mouse. It takes the mouse when the dot moves on purpose - faster than a resting hand
 // drifts - or the trigger clicks: then the menu's arrow is drawn at the dot and the button under it lights up, as with a
@@ -504,6 +539,7 @@ static void ScreenLaser(bool on, const Hit& hit, const Panel& p, const LaserHand
     if (keys != g_keysSeen) { g_keysSeen = keys; LetGo("the stick moved through the menu"); g_anc = false; }
     if (!on) {
         if (g_btnDown) ScreenButton(false);
+        g_clickWaits = false;                                             // (v158: a waiting click goes with the laser)
         g_screenSince = -1.0;
         g_anc = false;
         return;
@@ -551,7 +587,8 @@ static void ScreenLaser(bool on, const Hit& hit, const Panel& p, const LaserHand
         UE2_TileLogArm(2);
     }
     if (h.pressed) { ScreenButton(true); if (g_btnDown) Motion_LaserTick(h.hand, 1600); }
-    if (!h.down && g_btnDown) ScreenButton(false);
+    if (!h.down && g_btnDown && Secs() >= g_clickHoldT) ScreenButton(false);
+    ClickWaiting(win, h.hand);                       // (v158; after the release above: a trigger let go meanwhile lets go next frame)
 }
 
 // ------------------------------------------------------------------ once a frame
@@ -559,6 +596,7 @@ static int g_active = -1;                  // the hand the laser is in
 static void Off()
 {
     if (g_btnDown) ScreenButton(false);
+    g_clickWaits = false;
     LetGo("the laser is off");
     ShowBeam(false); ShowDot(false);
     g_screenSince = -1.0;
@@ -567,7 +605,7 @@ static void Off()
 bool Laser_Working() { return g_ready; }
 int Laser_Frame(int target, const LaserHand hands[2], int dominant)
 {
-    if (target != LASER_SCREEN && g_btnDown) ScreenButton(false);
+    if (target != LASER_SCREEN) { if (g_btnDown) ScreenButton(false); g_clickWaits = false; }
     if (!g_cfg.laserPointer || target == LASER_OFF) { Off(); if (target == LASER_MENU) Menu_Laser(false, 0, 0, false, false); return 0; }
     if (!Init()) return 0;
     Panel p;

@@ -328,11 +328,76 @@ static INPUT  g_inQ[256];
 static int    g_inHead = 0, g_inTail = 0;
 static volatile LONG g_inSlowUs = 0, g_inSent = 0;   // the slowest SendInput (us) and the count, since the game thread looked
 static bool   g_inFailed = false;
+
+// ---- (v158) The game's window to the front. RCVR sends no key or click while another window is in front (Windows
+// would hand them to it), and at the start of a session another often was: something else had the front as the game
+// started (Steam, SteamVR, the headset's desktop app), and a game in fullscreen was even minimized. In the logs the
+// laser's clicks and the controller's buttons did nothing for 8 to 24 s, until the player brought the game forward on
+// the desktop. Now a click or a button meant for the game brings its window to the front first, as clicking it on the
+// taskbar does. Windows lets a program do that only in some cases, so this thread (never the game's: the game's window
+// gets the news between its frames) asks with its input joined for a moment to the window in front - Windows then takes
+// the request as that window's own - or, if Windows still refuses, right after an Alt key press (to the window in
+// front), which lets a window come forward as Alt+Tab does. Only while SteamVR says the headset is in use: never for a controller knocked on the desk while
+// someone types in another program. The press that asked is dropped; the laser's click waits for the window (laser.cpp).
+static volatile LONG g_frontWanted = 0, g_frontDone = 0;   // asked of this thread / its answer is in g_frontMsg
+static char g_frontWhy[96], g_frontMsg[320];
+static void ProgramOf(HWND h, char* out, size_t n)          // the program a window is from: its file's name, nothing more
+{
+    snprintf(out, n, "%s", h ? "another program" : "no window");
+    if (!h) return;
+    DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+    HANDLE p = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!p) return;
+    char path[MAX_PATH]; DWORD len = MAX_PATH;
+    if (QueryFullProcessImageNameA(p, 0, path, &len)) { const char* b = strrchr(path, '\\'); snprintf(out, n, "%s", b ? b + 1 : path); }
+    CloseHandle(p);
+}
+static void FrontNow()                                       // (the keys' thread)
+{
+    HWND w = RCVR_GameWindow();
+    if (!w || !IsWindow(w) || GameHasFocus()) return;
+    if (HWND top = GetAncestor(w, GA_ROOT)) w = top;         // (the window Windows puts in front: the game's top one)
+    HWND fg = GetForegroundWindow();
+    char who[80]; ProgramOf(fg, who, sizeof(who));
+    const bool mini = IsIconic(w) != 0;
+    DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
+    const bool joined = fgThread && fgThread != me && AttachThreadInput(me, fgThread, TRUE);
+    BOOL ok = SetForegroundWindow(w);
+    if (joined) AttachThreadInput(me, fgThread, FALSE);
+    bool alt = false;
+    if (!ok) {                                               // (refused - the front hasn't moved: once more, straight after an
+        alt = true;                                          //  Alt press, both its halves to the window in front)
+        INPUT k[2] = {};
+        k[0].type = k[1].type = INPUT_KEYBOARD;
+        k[0].ki.wVk = k[1].ki.wVk = VK_MENU;
+        k[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, k, sizeof(INPUT));
+        ok = SetForegroundWindow(w);
+    }
+    bool front = false;
+    if (ok) {
+        if (mini) ShowWindowAsync(w, SW_RESTORE);            // (a game in fullscreen comes back from the taskbar)
+        for (int i = 0; i < 25 && !(front = GameHasFocus()); ++i) Sleep(20);   // (the game's thread takes it in between
+    }                                                        //  its frames: up to half a second to see it there)
+    if (front)
+        snprintf(g_frontMsg, sizeof(g_frontMsg), "Window: the game's window brought to the front for %s - %s had the front%s%s",
+                 g_frontWhy, who, mini ? ", the game's window was minimized" : "",
+                 alt ? " (Windows let it through after an Alt key press)" : "");
+    else if (ok)
+        snprintf(g_frontMsg, sizeof(g_frontMsg), "Window: Windows took the request to bring the game's window to the front for %s "
+                 "(%s had the front%s), but it wasn't there half a second later", g_frontWhy, who, mini ? ", the game's window minimized" : "");
+    else
+        snprintf(g_frontMsg, sizeof(g_frontMsg), "Window: Windows didn't let the game's window come to the front for %s (%s has "
+                 "the front%s) - Alt+Tab to the game, or click it on the desktop", g_frontWhy, who, mini ? ", the game's window minimized" : "");
+    InterlockedExchange(&g_frontDone, 1);
+}
 static DWORD WINAPI InputMain(void*)
 {
     LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    MSG m; PeekMessageA(&m, nullptr, 0, 0, PM_NOREMOVE);     // (a message queue of its own: AttachThreadInput needs one)
     for (;;) {
         WaitForSingleObject(g_inWake, INFINITE);
+        if (InterlockedExchange(&g_frontWanted, 0)) FrontNow();
         for (;;) {
             INPUT in; bool have;
             EnterCriticalSection(&g_inCs);
@@ -353,7 +418,7 @@ static DWORD WINAPI InputMain(void*)
         }
     }
 }
-static void QueueInput(const INPUT& in)
+static bool InputThreadUp()
 {
     if (!g_inThread && !g_inFailed) {
         InitializeCriticalSection(&g_inCs);
@@ -362,6 +427,43 @@ static void QueueInput(const INPUT& in)
         if (!g_inThread) { g_inFailed = true; Log("Input: no thread of its own for the keys - sent from the game's thread"); }
         else { SetThreadPriority(g_inThread, THREAD_PRIORITY_ABOVE_NORMAL); Log("Input: keys and clicks go to Windows from a thread of their own"); }
     }
+    return g_inThread != nullptr;
+}
+void RCVR_BringGameToFront(const char* why)                 // (the game's thread; the keys' thread does it - see FrontNow)
+{
+    if (!RCVR_GameWindow() || GameHasFocus()) return;
+    static DWORD last = 0;
+    const DWORD now = GetTickCount();
+    if (last && now - last < 1500) return;                   // (one go at a time: Windows takes a moment)
+    last = now;
+    const char* level = "";
+    static int logs = 0;
+    if (!VR_HeadsetInUse(&level)) {
+        if (logs++ < 3) Log("Window: the game's window isn't in front - left where it is (%s): SteamVR says the headset is %s", why, level);
+        return;
+    }
+    if (!VR_InputAvailable()) {
+        if (logs++ < 3) Log("Window: the game's window isn't in front - left where it is (%s): SteamVR has given the controllers to "
+                            "something else (its dashboard)", why);
+        return;
+    }
+    if (!InputThreadUp()) {
+        if (logs++ < 3) Log("Window: the game's window isn't in front, and can't be brought there (%s): no thread of RCVR's to ask Windows", why);
+        return;
+    }
+    snprintf(g_frontWhy, sizeof(g_frontWhy), "%s", why);
+    InterlockedExchange(&g_frontWanted, 1);
+    SetEvent(g_inWake);
+}
+static void FrontLog()                                       // (the game's thread, each frame: the keys' thread's answer)
+{
+    if (!InterlockedExchange(&g_frontDone, 0)) return;
+    static int logs = 0;
+    if (logs++ < 12) Log("%s", g_frontMsg);
+}
+static void QueueInput(const INPUT& in)
+{
+    InputThreadUp();
     bool queued = false;
     if (g_inThread) {
         EnterCriticalSection(&g_inCs);
@@ -458,8 +560,9 @@ extern void* g_sgPumpCfg;
 static bool Sg_BlocksBrace();
 static bool Cc_BlocksBrace();
 static V3 HandleDirFrom(V3 F, V3 R, V3 U, V3 hv) { return norm(add(add(mul(F, hv.x), mul(R, hv.y)), mul(U, hv.z))); }
-static bool UnderGun(WeaponCfg* w, V3 tpos);    // a point (tracking space) is under the gun, as a hand holding it from below
-static int  UnderGunTest(WeaponCfg* w, V3 tpos, float* above, float* side);   // ...the same, quietly
+static bool UnderGun(WeaponCfg* w, V3 tpos, float reach = 1.0f);   // a point (tracking space) is under the gun, as a hand
+                                                                    // holding it from below (reach: its zone that many times as big)
+static int  UnderGunTest(WeaponCfg* w, V3 tpos, float* above, float* side, float reach = 1.0f);   // ...the same, quietly
 static WeaponCfg* HeldCfg();
 static WeaponCfg* DrawnCfg();
 static void TrimAxes(const WeaponCfg* w, float ms, V3& F, V3& R, V3& U);
@@ -469,8 +572,12 @@ static bool GunFrameAxes(const WeaponCfg* w, int hand, bool brace, V3& F, V3& R,
 // to grab it; it stays locked to that spot on the gun until you let go (or pull your hands far apart).
 // The shotgun and the heavy repeater have a handle for that hand: there you grab the handle itself.
 // The DC-17m (in every mode) is held from below: the brace only takes if your hand is under the gun.
+// Two-handed reach (TwoHandReach, v155) makes the zone where the hand takes hold that many times as big - and lets it
+// stray that much further (never less than before) before it lets go; TwoHandKeep: it doesn't let go until the grip is.
+static float TwoHandReachK() { float r = g_cfg.twoHandReach * 0.01f; return r < 0.5f ? 0.5f : r > 4.0f ? 4.0f : r; }
 static void UpdateTwoHand()
 {
+    const float rk = TwoHandReachK(), rkOut = rk > 1.0f ? rk : 1.0f;
     Hand& rh = g_hand[1]; Hand& lh = g_hand[0];
     if (!g_cfg.twoHanded || !rh.aim.valid || !lh.grip.valid || DualMode() || !Holster_GunOut() || Turret_Active()) { g_twoHanded = false; return; }
     if (Sg_BlocksBrace() || Cc_BlocksBrace()) { g_twoHanded = false; return; }   // the shotgun rolled over for shells (its handle
@@ -493,7 +600,7 @@ static void UpdateTwoHand()
         V3 F = F1;
         if (handleGun) {                    // the gun's own handle: grab it there (where it is with the gun as you hold it)
             V3 H = add(rh.grip.pos, add(add(mul(rh.aim.F, hv.x), mul(rh.aim.R, hv.y)), mul(rh.aim.U, hv.z)));
-            if (len(sub(lh.grip.pos, H)) < 0.15f) {
+            if (len(sub(lh.grip.pos, H)) < 0.15f * rk) {
                 g_twoHanded = true; g_twoHandle = true; g_twoCfg = cw;
                 g_twoDir = L > 1e-3f ? mul(rel, 1.0f / L) : HandleDirFrom(rh.aim.F, rh.aim.R, rh.aim.U, hv);
                 Pulse(0, 2500);
@@ -503,8 +610,8 @@ static void UpdateTwoHand()
         float along = dot(rel, F);
         float perp = len(sub(rel, mul(F, along)));
         // grab when squeezing (or already squeezing and moving in) near the front of the gun
-        if (along > 0.06f && along < 0.70f && perp < 0.16f + 0.10f * along) {
-            if (cw && strstr(g_weaponName, "DC17m") && !UnderGun(cw, lh.grip.pos)) return;   // the DC-17m: only from below
+        if (along > 0.06f && along < 0.70f * rkOut && perp < (0.16f + 0.10f * along) * rk) {
+            if (cw && strstr(g_weaponName, "DC17m") && !UnderGun(cw, lh.grip.pos, rk)) return;   // the DC-17m: only from below
             g_twoHanded = true; g_twoHandle = false; g_twoCfg = cw;
             g_grabAlong = along < 0.10f ? 0.10f : along > 0.45f ? 0.45f : along;
             g_twoDir = L > 1e-3f ? mul(rel, 1.0f / L) : F;
@@ -512,11 +619,15 @@ static void UpdateTwoHand()
         }
         return;
     }
-    if (!eLGrip.down || L > 0.95f || L < 0.04f) { g_twoHanded = false; return; }
+    if (!eLGrip.down) { g_twoHanded = false; return; }
     if (g_twoHandle != handleGun || (g_twoHandle && (void*)cw != g_twoCfg)) { g_twoHanded = false; return; }   // the gun changed
+    if (L < 0.04f) { if (!g_cfg.twoHandKeep) g_twoHanded = false; return; }         // hands together (kept: its way as it was)
+    if (L > 0.95f * rkOut && !g_cfg.twoHandKeep) { g_twoHanded = false; return; }   // hands far apart
     V3 target = mul(rel, 1.0f / L);
     V3 ref = g_twoHandle ? HandleDirFrom(rh.aim.F, rh.aim.R, rh.aim.U, hv) : F1;
-    if (dot(target, ref) < cosf(50.0f * kDeg)) { g_twoHanded = false; return; }      // hand went off to the side: let go
+    const float off = 50.0f * rkOut > 85.0f ? 85.0f : 50.0f * rkOut;
+    if (dot(target, ref) < cosf(off * kDeg) && !g_cfg.twoHandKeep) { g_twoHanded = false; return; }   // hand went off to the
+                                                                                                         // side: let go
     g_twoDir = norm(add(mul(g_twoDir, 0.35f), mul(target, 0.65f)));                     // light smoothing, no lag feel
 }
 
@@ -528,8 +639,13 @@ struct WeaponCfg { char name[64]; float gx, gy, gz, pitch, yaw, roll, scale; int
                   bool socket; float sockS, sockT[3], rawMin[3], rawMax[3]; float* sockVerts; int sockGrip;
                   int sockLGrip; float sockL[3];
                   void* underSm; int underIdx;      // (its underside from the game's model: g_art.under[underIdx], for that mesh)
-                  bool muzzleTried, haveMuzzle; float muzF, muzR, muzU; };   // (its muzzle, from its vertices: GunMuzzle)
+                  bool muzzleTried, haveMuzzle; float muzF, muzR, muzU;      // (its muzzle, from its vertices: GunMuzzle)
+                  float base; };      // its own size - yours ('Held gun size'), or the game's proportions - before Gun size
 static WeaponCfg g_wcfg[48];
+// Gun size (every gun), v155: the third-person models in your hands and holsters, that many times their own size.
+// (Before, "Default gun size (new guns)" only set the size a gun started at before it was sized to the game's
+// proportions - which every gun of the game is: it changed nothing you could see.)
+static float GunMul(const WeaponCfg* w) { return strncmp(w->name, "3P.", 3) == 0 ? g_cfg.gunSize : 1.0f; }
 static int       g_numWcfg = 0;
 
 static WeaponCfg* GetWeaponCfg(const char* name)
@@ -549,7 +665,8 @@ static WeaponCfg* GetWeaponCfg(const char* name)
     w->gy = rd("GripRight",   tp ? 0.0f : g_cfg.gripRight);
     w->gz = rd("GripUp",      tp ? 0.0f : g_cfg.gripUp);
     w->pitch = rd("Pitch", 0); w->yaw = rd("Yaw", 0); w->roll = rd("Roll", 0);
-    w->scale = rd("Scale", tp ? g_cfg.thirdPersonScale : 1.0f);
+    w->base = rd("Scale", tp ? g_cfg.thirdPersonScale : 1.0f);
+    w->scale = w->base * GunMul(w);
     w->mf = (int)rd("MeshForward", -1); w->mu = (int)rd("MeshUp", -1);
     w->autoAxes = tp && (w->mf < 0 || w->mu < 0);
     w->bboxTried = false; w->haveBox = false; w->sizeLogged = false; w->sm = nullptr; w->verts = nullptr; w->nVerts = 0; w->vStride = 0; w->vertsTried = false; w->handleTried = false; w->haveHandle = false;
@@ -566,7 +683,7 @@ static void SaveWeaponCfg(const WeaponCfg* w)
     char sec[96]; snprintf(sec, sizeof(sec), "Weapon.%s", w->name);
     auto wr = [&](const char* k, float v) { char b[32]; snprintf(b, sizeof(b), "%.2f", v); WritePrivateProfileStringA(sec, k, b, g_iniPath); };
     wr("GripForward", w->gx); wr("GripRight", w->gy); wr("GripUp", w->gz);
-    wr("Pitch", w->pitch); wr("Yaw", w->yaw); wr("Roll", w->roll); wr("Scale", w->scale);
+    wr("Pitch", w->pitch); wr("Yaw", w->yaw); wr("Roll", w->roll); wr("Scale", w->base);
     if (w->userSized) wr("UserSize", 1.0f);
     if (w->mf >= 0 && w->mu >= 0) { wr("MeshForward", (float)w->mf); wr("MeshUp", (float)w->mu); }
     const bool turned = w->pitch != 0.0f || w->yaw != 0.0f || w->roll != 0.0f;
@@ -1603,6 +1720,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     g_moveOn = false;                                // (until the stick moves you below - not with the menu open...)
     if (!g_cfg.motionControls || !VR_Ready()) return;
     ServiceTaps();
+    FrontLog();                                      // (v158: whether the game's window came to the front when asked)
     if (!GameHasFocus()) ReleaseAll();
     if (Bindings_Update()) ReleaseAll();             // (a key RCVR presses moved with the game's own bindings: none left held)
 
@@ -1686,8 +1804,9 @@ void Motion_PumpInput(void* engine, void* viewport)
             WeaponCfg* w = GetWeaponCfg(g_weaponName);
             auto dz = [](float v) { return fabsf(v) < 0.2f ? 0.0f : v; };
             if (eLGrip.down) {                       // hold left grip: right stick up/down = size
-                w->scale *= 1.0f + dz(ry) * 0.6f * dt;
-                if (w->scale < 0.1f) w->scale = 0.1f; if (w->scale > 4.0f) w->scale = 4.0f;
+                w->base *= 1.0f + dz(ry) * 0.6f * dt;
+                if (w->base < 0.1f) w->base = 0.1f; if (w->base > 4.0f) w->base = 4.0f;
+                w->scale = w->base * GunMul(w);
             } else { w->gx += dz(ry) * 8.0f * dt;  w->gy += dz(rx) * 8.0f * dt; }
             w->gz += dz(ly) * 8.0f * dt;
             w->yaw += dz(lx) * 20.0f * dt;
@@ -1737,6 +1856,11 @@ void Motion_PumpInput(void* engine, void* viewport)
         return;
     }
 
+    // (v158) A button meant for the game while its window isn't in front: no key reaches the game then (RCVR sends
+    // none into another window), so the game's window is brought to the front instead - the press itself is dropped.
+    if (!GameHasFocus() && (eA.pressed || eB.pressed || eX.pressed || eY.pressed || eRTrig.pressed || eLTrig.pressed))
+        RCVR_BringGameToFront(VR_InScreenMode() ? "a controller button on the game's menu" : "a controller button");
+
     // ---- menus / loading screens: drive the menu with arrows / Enter / Escape
     static bool inMenu = false;
     if (VR_InScreenMode()) {
@@ -1745,6 +1869,7 @@ void Motion_PumpInput(void* engine, void* viewport)
         static DWORD nextRepeat = 0; static int lastDir = 0;
         float sx = fabsf(rx) > fabsf(lx) ? rx : lx, sy = fabsf(ry) > fabsf(ly) ? ry : ly;
         int dir = sy > 0.6f ? IK_Up : sy < -0.6f ? IK_Down : sx < -0.6f ? IK_Left : sx > 0.6f ? IK_Right : 0;
+        if (dir && dir != lastDir && !GameHasFocus()) RCVR_BringGameToFront("the stick on the game's menu");   // (v158, as above)
         DWORD now = GetTickCount();
         if (dir && (dir != lastDir || now >= nextRepeat)) {
             TapKey(dir); nextRepeat = now + (dir != lastDir ? 400 : 140);
@@ -1968,11 +2093,23 @@ static float MuzzleFwd()
 // converges there. It used to go that far past the muzzle - as far behind the target as your hand and barrel are in
 // front of your eyes (some 60 cm at 95, more at a smaller Head & hand scale): two crosshairs on a near enemy.
 // Never nearer than 40 units (at 95) in front of the muzzle, nor past 10000.
+bool  UE2_TraceLine(void* actor, const FVector& start, const FVector& end, FVector* hitLoc);
 static float AimDepth(void* pc, V3 muzzle, V3 Fw)
 {
     float t = 2000.0f;
     FVector hit;
     if (UE2_TargetLocation(pc, hit)) t = dot(sub(v3(hit.X, hit.Y, hit.Z), muzzle), Fw);
+    // ...or nearer, where the barrel's own line meets the world (v155: the shots go down the barrel - ShotsDownBarrel - so
+    // on a floor or a wall seen at a slant they land there, short of what your eye's line hit)
+    if (g_cfg.shotsDownBarrel && t > 1.0f && t == t) {
+        const float reach = t < 10000.0f ? t : 10000.0f;
+        const FVector s0 = { muzzle.x, muzzle.y, muzzle.z }, s1 = { muzzle.x + Fw.x * reach, muzzle.y + Fw.y * reach, muzzle.z + Fw.z * reach };
+        FVector wh;
+        if (UE2_TraceLine(g_viewActor, s0, s1, &wh)) {
+            const float tw = dot(sub(v3(wh.X, wh.Y, wh.Z), muzzle), Fw);
+            if (tw == tw && tw < t) t = tw;
+        }
+    }
     float lo = 40.0f * BodyUnits();
     if (!(t > lo)) t = lo;                                   // (also a NaN)
     if (t > 10000.0f) t = 10000.0f;
@@ -2720,7 +2857,7 @@ float* Motion_HeldWeaponScale(const char** name)
     if (!g_weaponName[0] || strncmp(g_weaponName, "3P.", 3) != 0) return nullptr;
     WeaponCfg* w = GetWeaponCfg(g_weaponName);
     if (name) *name = w->name;
-    return &w->scale;
+    return &w->base;                                         // (its own size: Gun size goes on top - Motion_WeaponScale)
 }
 void Motion_ResetHeldWeapon()
 {
@@ -2729,7 +2866,8 @@ void Motion_ResetHeldWeapon()
     bool tp = strncmp(w->name, "3P.", 3) == 0;
     w->gx = tp ? 0.0f : g_cfg.gripForward; w->gy = tp ? 0.0f : g_cfg.gripRight; w->gz = tp ? 0.0f : g_cfg.gripUp;
     w->pitch = w->yaw = w->roll = 0;
-    w->scale = tp ? g_cfg.thirdPersonScale : 1.0f;
+    w->base = tp ? g_cfg.thirdPersonScale : 1.0f;
+    w->scale = w->base * GunMul(w);
     w->mf = w->mu = -1; w->autoAxes = tp; w->bboxTried = false; w->userSized = false; w->sizeLogged = false;
     char sec[96]; snprintf(sec, sizeof(sec), "Weapon.%s", w->name);
     WritePrivateProfileStringA(sec, nullptr, nullptr, g_iniPath);     // delete the saved section
@@ -3150,9 +3288,10 @@ static void ShotLookFollow()
     if (NowSec() - g_shotFx.t0 > 1.0 || !UE2_IsLive(proj) || !UE2_ClassName(proj, pc, sizeof(pc)) || strcmp(pc, g_shotFx.cls) != 0) {
         Log("Shots: '%s' - gone before its effect could be looked at", g_shotFx.cls); g_shotFx.proj = nullptr; return;
     }
-    static bool init = false; static int oFX, oEmitters, oSize, oDir, oOffset, oMax, oMeshE, oBeam;
+    static bool init = false; static int oFX, oEmitters, oSize, oDir, oOffset, oMax, oMeshE, oBeam, oCoord;
     if (!init) {
         init = true;
+        oCoord = OffIn("ParticleEmitter", "CoordinateSystem");     // (1: its particles move with it - so drawn moved, it shows moved)
         oFX = OffIn("Projectile", "ParticleFX"); oEmitters = OffIn("Emitter", "Emitters");
         oSize = OffIn("ParticleEmitter", "StartSizeRange"); oDir = OffIn("ParticleEmitter", "UseDirectionAs");
         oOffset = OffIn("ParticleEmitter", "StartLocationOffset"); oMax = OffIn("ParticleEmitter", "MaxParticles");
@@ -3188,9 +3327,11 @@ static void ShotLookFollow()
         char extra[160] = "";
         if (em && UE2_IsLive(em)) snprintf(extra, sizeof(extra), ", mesh %s", UE2_ObjName(em));
         else if (br) snprintf(extra, sizeof(extra), ", beam %.0f..%.0f long", br[0], br[1]);
-        Log("Shots:   its emitter %d: %s - size x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f, direction as %d, start offset (%.1f, %.1f, %.1f), up to %d at once%s",
+        Log("Shots:   its emitter %d: %s - size x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f, direction as %d, start offset (%.1f, %.1f, %.1f), up to %d at once, "
+            "coordinates %d%s",
             i, ec, sr ? sr[0] : 0.0f, sr ? sr[1] : 0.0f, sr ? sr[2] : 0.0f, sr ? sr[3] : 0.0f, sr ? sr[4] : 0.0f, sr ? sr[5] : 0.0f,
-            ok(oDir, 1) ? (int)e[oDir] : -1, lo ? lo[0] : 0.0f, lo ? lo[1] : 0.0f, lo ? lo[2] : 0.0f, ok(oMax, 4) ? *(int*)(e + oMax) : -1, extra);
+            ok(oDir, 1) ? (int)e[oDir] : -1, lo ? lo[0] : 0.0f, lo ? lo[1] : 0.0f, lo ? lo[2] : 0.0f, ok(oMax, 4) ? *(int*)(e + oMax) : -1,
+            ok(oCoord, 1) ? (int)e[oCoord] : -1, extra);
     }
 }
 // ---- your bolts out of the barrel. The game draws a laser bolt (Projectile.bLaserBolt) with an effect it carries
@@ -3202,7 +3343,15 @@ static void ShotLookFollow()
 // the shot flies and hits as it did. Hidden before each frame is drawn (ue2.cpp hkDraw). v151 hid them for 45 ms instead,
 // but a bolt's first 45 ms took it only 70 - 100 units out; and it took the DC-17m's effect (DC_17_Bolt_Proj) for a shot of
 // its own, which left it hidden for good.
-struct HiddenBolt { void* proj; void* fx; double t0; V3 at; bool projHid, fxHid; int frames; float reach; char cls[48]; };
+struct HiddenBolt { void* proj; void* fx; double t0; V3 at; bool projHid, fxHid; int frames; float reach; char cls[48];
+                    // Bolts at full speed (BoltFullSpeed, v156): sent off at it yet; where it was a frame ago (the log)
+                    bool sent; V3 last;
+                    int pathN; float path[14]; bool pathLog, shown;
+                    // Bolts drawn from your gun (BoltFromGun, v156): your pawn, and where it was as the bolt was fired
+                    void* pawn; V3 pawn0; bool followLogged;
+                    // the way it faced as it was made (v157) - and whether "Shots straight down the barrel" turned it that way
+                    V3 face; bool turned;
+                    int sendLooks; };            // (looked at for its send-off, while it has neither speed nor push yet)
 static HiddenBolt g_bolts[24];
 static int g_nBolts = 0;
 static unsigned g_boltsGen = 0;
@@ -3262,7 +3411,7 @@ static float BoltReach(void* fx)
 {
     if (!fx || g_offEmitters < 0 || g_offStartSize < 0 || IsBadReadPtr((uint8_t*)fx + g_offEmitters, 8)) return 0.0f;
     void** data = *(void***)((uint8_t*)fx + g_offEmitters);
-    const int n = *(int*)((uint8_t*)fx + g_offEmitters + 4);
+    const int n = *(int*)((uint8_t*)fx + g_offEmitters + 4) & 0x1FFFFFFF;   // (the engine's arrays: 29 bits of count, 3 of flags)
     if (!data || n <= 0 || n > 32 || IsBadReadPtr(data, n * 4)) return 0.0f;
     float r = 0.0f;
     for (int i = 0; i < n; ++i) {
@@ -3273,9 +3422,32 @@ static float BoltReach(void* fx)
     }
     return r;
 }
+static int g_pathLogs = 0;                            // (the first bolts' own paths, frame by frame, for the log)
+static bool ObjIs(void* obj, const char* sub);        // (further down)
+static V3 DirOfRot(const FRotator& r);                // (with "Shots straight down the barrel", further down)
+static float AngDeg(V3 a, V3 b);
+static void* g_turnedProj = nullptr;                  // the shot "Shots straight down the barrel" last turned onto the barrel
+// What the gun in your hand rides on, for "Bolts drawn from your gun": your pawn's place, with its eye height (crouching,
+// the game drops the pawn by as much as it raises the eye: the view, and your hands with it, don't jump) and the view's
+// lift (crouching for real, your hands stay up as the game's eye goes down).
+static bool BoltRef(void* pawn, int offLoc, V3& out)
+{
+    if (!pawn || !UE2_IsLive(pawn) || offLoc < 0 || IsBadReadPtr((uint8_t*)pawn + offLoc, 12)) return false;
+    const FVector& P = *(const FVector*)((uint8_t*)pawn + offLoc);
+    if (!(P.X == P.X && P.Y == P.Y && P.Z == P.Z) || fabsf(P.X) > 1e7f || fabsf(P.Y) > 1e7f || fabsf(P.Z) > 1e7f) return false;
+    static int offEye = -2;
+    if (offEye == -2) offEye = OffIn("Pawn", "EyeHeight");
+    float eye = 0.0f;
+    if (offEye > 0 && ObjIs(pawn, "Commando") && !IsBadReadPtr((uint8_t*)pawn + offEye, 4)) {
+        eye = *(const float*)((uint8_t*)pawn + offEye);
+        if (!(eye == eye) || fabsf(eye) > 400.0f) eye = 0.0f;
+    }
+    out = v3(P.X, P.Y, P.Z + eye + g_liftNow);
+    return true;
+}
 static void BoltTrack(void* proj, const char* cls)
 {
-    if (!(g_cfg.boltHide > 0.0f) || !Motion_Active() || !BoltOffsets()) return;
+    if (!(g_cfg.boltHide > 0.0f || g_cfg.boltFullSpeed || g_cfg.boltFromGun || g_cfg.shotsDownBarrel) || !Motion_Active() || !BoltOffsets()) return;
     if (g_offLaserBolt >= 0) {                     // only the engine's laser bolts - not a rocket, nor a sonic blast
         if (IsBadReadPtr((uint8_t*)proj + g_offLaserBolt, 4) || !(*(uint32_t*)((uint8_t*)proj + g_offLaserBolt) & g_maskLaserBolt)) return;
     }
@@ -3290,7 +3462,200 @@ static void BoltTrack(void* proj, const char* cls)
     if (UE2_ActorOffsets(offLoc, offRot) && !IsBadReadPtr((uint8_t*)proj + offLoc, 12)) {
         const FVector& L = *(const FVector*)((uint8_t*)proj + offLoc); b.at = v3(L.X, L.Y, L.Z);
     }
+    b.last = b.at;
+    if (offRot >= 0 && !IsBadReadPtr((uint8_t*)proj + offRot, 12)) b.face = DirOfRot(*(const FRotator*)((uint8_t*)proj + offRot));
+    b.turned = g_turnedProj == proj;
+    b.pathLog = g_pathLogs < 3;
+    if (b.pathLog) ++g_pathLogs;
+    void* pawn = g_viewActor;                        // (where you were as it was fired: what you've moved since, it's drawn
+    if (BoltRef(pawn, offLoc, b.pawn0)) b.pawn = pawn;   //  moved with you)
 }
+// Bolts at full speed (BoltFullSpeed, v156). The game's laser bolts don't leave the muzzle at their speed: each starts
+// from rest and is sped up to it (a script sets its Acceleration - Projectile.AccelFactor - and the engine's projectile
+// physics adds that to its Velocity each tick, held at MaxSpeed: AActor::physProjectile, BoundProjectileVelocity). v155's
+// log followed three of them frame by frame: 7, 13, 20, 26 ... units a frame, their 6000 units/s only a tenth of a second
+// and some 300 units on. That slow start is what you saw as you strafed: at a run you outpaced them sideways - for a
+// tenth of a second they fell back at 15 to 20 degrees off your barrel - so they seemed to come from beside you, not from
+// your gun. (v155 took them for waiting at the muzzle, and carried them with you while they waited - they never did.)
+// Each one is given its full speed (Projectile.Speed) the first time it's looked at - a frame after it was made, or
+// before its first tick for the left pistol's, made in this frame - along its own way: the way it's going, or, not moving
+// yet, the way it's being sped up. The engine holds it at MaxSpeed from there as it would have. They still don't carry
+// your speed, so they land where your barrel pointed - and only drift a few degrees as you run.
+static int g_bsOffSpeed = -2, g_bsOffMax = -2, g_bsOffVel = -2, g_bsOffAccel = -2, g_bsOffFactor = -2;
+static int g_sendLogs = 0, g_wayLogs = 0;
+static void BoltSend(HiddenBolt& b)
+{
+    if (b.sent) return;
+    b.sent = true;
+    if (g_bsOffSpeed == -2) { g_bsOffSpeed = OffIn("Projectile", "Speed"); g_bsOffMax = OffIn("Projectile", "MaxSpeed");
+                             g_bsOffVel = OffIn("Actor", "Velocity"); g_bsOffAccel = OffIn("Actor", "Acceleration");
+                             g_bsOffFactor = OffIn("Projectile", "AccelFactor"); }
+    uint8_t* p = (uint8_t*)b.proj;
+    if (g_bsOffSpeed <= 0 || g_bsOffVel <= 0 || IsBadReadPtr(p + g_bsOffSpeed, 4) || IsBadReadPtr(p + g_bsOffVel, 12)) return;
+    const float full = *(const float*)(p + g_bsOffSpeed);
+    FVector* v = (FVector*)(p + g_bsOffVel);
+    float sp = sqrtf(v->X * v->X + v->Y * v->Y + v->Z * v->Z);
+    FVector* av = (g_bsOffAccel > 0 && !IsBadReadPtr(p + g_bsOffAccel, 12)) ? (FVector*)(p + g_bsOffAccel) : nullptr;
+    const V3 A = av ? v3(av->X, av->Y, av->Z) : v3(0, 0, 0);
+    const float acc = len(A);
+    const float mx = (g_bsOffMax > 0 && !IsBadReadPtr(p + g_bsOffMax, 4)) ? *(const float*)(p + g_bsOffMax) : -1.0f;
+    const int factor = (g_bsOffFactor > 0 && !IsBadReadPtr(p + g_bsOffFactor, 4)) ? *(const int*)(p + g_bsOffFactor) : -1;
+    if (!(sp == sp) || !(acc == acc) || !(sp < 1e6f) || !(acc < 1e9f)) return;
+    const bool going = sp > 1.0f, pushed = acc > 1.0f;
+    if (!going && !pushed) {                             // neither moving nor being sped up yet: nothing to go by - looked at
+        if (++b.sendLooks < 4) b.sent = false;           // again the next few frames (its script may give it its push later)
+        return;
+    }
+    V3 dir = going ? v3(v->X / sp, v->Y / sp, v->Z / sp) : mul(A, 1.0f / acc);
+    // Its way. "Shots straight down the barrel" turned it as it was made, before the game's script gave it its speed -
+    // from the way it faces, it's taken. Checked here, a frame on: one flying another way than it was turned to face
+    // (the script took its way from somewhere else) is set along it now, its acceleration with it.
+    const float faceLen = len(b.face);
+    if (b.turned && g_cfg.shotsDownBarrel && faceLen > 0.9f && faceLen < 1.1f) {
+        const float off = AngDeg(dir, b.face);
+        if (off > 0.3f) {
+            dir = b.face;
+            if (going) { v->X = dir.x * sp; v->Y = dir.y * sp; v->Z = dir.z * sp; }
+            if (pushed && av) { av->X = dir.x * acc; av->Y = dir.y * acc; av->Z = dir.z * acc; }
+        }
+        if (g_wayLogs < 4) {
+            ++g_wayLogs;
+            if (off > 0.3f) Log("Shots: '%s' was flying %.1f deg off the way it was turned to face (the game's script takes its way from "
+                                "elsewhere) - set along the barrel now, a frame on", b.cls, off);
+            else Log("Shots: '%s' flies the way it was turned to face (%.2f deg off it) - straight down the barrel", b.cls, off);
+        }
+    }
+    // Its speed.
+    if (!g_cfg.boltFullSpeed) return;
+    const char* why = nullptr;
+    if (!(full > 100.0f && full < 100000.0f)) why = "its speed can't be read";
+    else if (sp >= full * 0.95f) why = "at its full speed already";
+    else if (!pushed) why = "the game isn't speeding it up";             // (meant to go as it goes)
+    if (why) {
+        if (g_sendLogs < 3) { ++g_sendLogs; Log("Bolts: '%s' left at %.0f units/s, its full speed %.0f - left as it is (%s)", b.cls, sp, full, why); }
+        return;
+    }
+    v->X = dir.x * full; v->Y = dir.y * full; v->Z = dir.z * full;
+    if (g_sendLogs < 4) {
+        ++g_sendLogs;
+        Log("Bolts: '%s' sent off at its full speed, %.0f units/s - it was going %.0f, the game speeding it up by %.0f units/s each "
+            "second (AccelFactor %d) towards %.0f (MaxSpeed)", b.cls, full, sp, acc, factor, mx);
+    }
+}
+// Bolts drawn from your gun (BoltFromGun, v156). A bolt doesn't take your speed: it flies from where your gun was as
+// you fired, so as you strafe it's left behind - the long streak the game draws reaches back to that spot, a hand's
+// breadth or more beside the gun you now hold, and looked to come from there (from "the original character model").
+// Only as it's drawn, each bolt - and its effect - is moved by as far as you've moved since you fired it: it shows
+// leaving the gun you hold, and over its next few metres (kBoltEase) it eases onto its own path. Where it really is, and
+// what it hits, is the game's: each is put back right after the frame is drawn (Motion_BoltsAfterDraw).
+static const float  kBoltEase = 500.0f;           // units out past where it's first shown, by which it's on its own path
+static const float  kBoltFollowMaxMove = 150.0f;  // (moved further than that since it was fired - a jump: left as it is)
+static const double kBoltFollowMaxS = 0.6;
+struct BoltMoved { void* obj; FVector was; };
+static BoltMoved g_boltMoved[48];
+static int g_nBoltMoved = 0, g_followLogs = 0;
+static void BoltDrawMoved(void* a, const V3& by, int offLoc)
+{
+    if (!a || !UE2_IsLive(a) || IsBadReadPtr((uint8_t*)a + offLoc, 12)) return;
+    if (g_nBoltMoved >= (int)(sizeof(g_boltMoved) / sizeof(g_boltMoved[0]))) return;
+    for (int i = 0; i < g_nBoltMoved; ++i) if (g_boltMoved[i].obj == a) return;     // (once each)
+    FVector* L = (FVector*)((uint8_t*)a + offLoc);
+    g_boltMoved[g_nBoltMoved].obj = a; g_boltMoved[g_nBoltMoved].was = *L; ++g_nBoltMoved;
+    L->X += by.x; L->Y += by.y; L->Z += by.z;
+}
+// The effect's particles. An emitter whose particles are kept relative to it (ParticleEmitter.CoordinateSystem 1) is
+// drawn through its actor's place as it is when it's drawn (USpriteEmitter::RenderParticles asks the actor for its
+// LocalToWorld there and then): moving the actor moves them. One whose particles are kept in the world (0, or 2) is
+// drawn from the particles' own places: those are moved, each back after the frame. The engine's particles
+// (ParticleEmitter.Particles, the first ActiveParticles of them, 184 bytes each - their place first, bit 0 of their
+// flags at +172 for one in use: as its own drawing code reads them); checked against the emitter's place the first time,
+// and left alone for good if they aren't where that says they should be.
+static const int kParticleSize = 184, kParticleFlags = 172;
+struct PartMoved { void* emitter; uint8_t* data; int idx; FVector was; };
+static PartMoved g_partMoved[96];
+static int g_nPartMoved = 0, g_partState = 0;       // state: 0 not checked yet, 1 as expected, -1 not (never touched)
+static int g_offPParts = -2, g_offPActive = -1, g_offPCoord = -1;
+static void BoltFxCoords(void* fx, char* out, size_t n)   // for the log: each emitter's coordinate system
+{
+    if (n) out[0] = 0;
+    if (g_offPParts == -2) { g_offPParts = OffIn("ParticleEmitter", "Particles"); g_offPActive = OffIn("ParticleEmitter", "ActiveParticles");
+                             g_offPCoord = OffIn("ParticleEmitter", "CoordinateSystem"); }
+    if (!fx || g_offEmitters < 0 || g_offPCoord < 0 || IsBadReadPtr((uint8_t*)fx + g_offEmitters, 8)) return;
+    void** data = *(void***)((uint8_t*)fx + g_offEmitters);
+    const int cnt = *(int*)((uint8_t*)fx + g_offEmitters + 4) & 0x1FFFFFFF;
+    if (!data || cnt <= 0 || cnt > 32 || IsBadReadPtr(data, cnt * 4)) return;
+    size_t l = 0;
+    for (int i = 0; i < cnt && i < 6 && l + 4 < n; ++i) {
+        uint8_t* e = (uint8_t*)data[i];
+        if (e && UE2_IsLive(e) && !IsBadReadPtr(e + g_offPCoord, 1)) l += snprintf(out + l, n - l, "%s%d", l ? " " : "", (int)e[g_offPCoord]);
+    }
+}
+static void BoltFxParticlesMoved(void* fx, const V3& by, int offLoc)
+{
+    if (g_partState < 0 || !fx || !UE2_IsLive(fx) || g_offEmitters < 0 || IsBadReadPtr((uint8_t*)fx + g_offEmitters, 8)) return;
+    if (g_offPParts == -2) { g_offPParts = OffIn("ParticleEmitter", "Particles"); g_offPActive = OffIn("ParticleEmitter", "ActiveParticles");
+                             g_offPCoord = OffIn("ParticleEmitter", "CoordinateSystem"); }
+    if (g_offPParts <= 0 || g_offPActive <= 0 || g_offPCoord <= 0 || IsBadReadPtr((uint8_t*)fx + offLoc, 12)) return;
+    const FVector at = *(const FVector*)((uint8_t*)fx + offLoc);      // (the emitter's own place, as it really is)
+    void** data = *(void***)((uint8_t*)fx + g_offEmitters);
+    const int cnt = *(int*)((uint8_t*)fx + g_offEmitters + 4) & 0x1FFFFFFF;
+    if (!data || cnt <= 0 || cnt > 32 || IsBadReadPtr(data, cnt * 4)) return;
+    for (int i = 0; i < cnt; ++i) {
+        uint8_t* e = (uint8_t*)data[i];
+        if (!e || !UE2_IsLive(e) || IsBadReadPtr(e + g_offPCoord, 1) || IsBadReadPtr(e + g_offPParts, 8) || IsBadReadPtr(e + g_offPActive, 4)) continue;
+        if (e[g_offPCoord] == 1) continue;                            // (kept relative to its actor: moved with it)
+        uint8_t* parts = *(uint8_t**)(e + g_offPParts);
+        const int num = *(int*)(e + g_offPParts + 4) & 0x1FFFFFFF;
+        int active = *(int*)(e + g_offPActive);
+        if (!parts || num <= 0 || active <= 0) continue;
+        if (active > num) active = num;
+        if (active > 16) continue;                                    // (a bolt's own few; a long trail's are left, all of them)
+        if (IsBadWritePtr(parts, active * kParticleSize)) continue;
+        for (int k = 0; k < active; ++k) {
+            uint8_t* pp = parts + k * kParticleSize;
+            if (!(*(uint32_t*)(pp + kParticleFlags) & 1)) continue;   // (not in use)
+            FVector* L = (FVector*)pp;
+            const bool finite = L->X == L->X && L->Y == L->Y && L->Z == L->Z;
+            const float far2 = finite ? (L->X - at.X) * (L->X - at.X) + (L->Y - at.Y) * (L->Y - at.Y) + (L->Z - at.Z) * (L->Z - at.Z) : 1e30f;
+            if (g_partState == 0) {                                   // the first one ever: is it where a particle kept in
+                g_partState = far2 < 3000.0f * 3000.0f ? 1 : -1;      // the world would be - near its emitter?
+                Log(g_partState > 0 ? "Bolts: an effect with particles kept in the world (not relative to it) - they're moved with the bolt as it's "
+                                      "drawn (the first %.0f units from its emitter)"
+                                    : "Bolts: an effect's particles aren't where the engine's layout says (the first %.0f units from its emitter) - "
+                                      "left alone; only effects whose particles are kept relative to them are drawn from your gun",
+                    sqrtf(far2));
+                if (g_partState < 0) return;
+            }
+            if (!(far2 < 6000.0f * 6000.0f) || g_nPartMoved >= (int)(sizeof(g_partMoved) / sizeof(g_partMoved[0]))) continue;
+            PartMoved& m = g_partMoved[g_nPartMoved++];
+            m.emitter = e; m.data = parts; m.idx = k; m.was = *L;
+            L->X += by.x; L->Y += by.y; L->Z += by.z;
+        }
+    }
+}
+void Motion_BoltsAfterDraw()                         // (ue2.cpp hkDraw, after both eyes): each back where it really is
+{
+    for (int i = 0; i < g_nPartMoved; ++i) {
+        const PartMoved& m = g_partMoved[i];
+        uint8_t* e = (uint8_t*)m.emitter;
+        if (!UE2_IsLive(e) || g_offPParts <= 0 || IsBadReadPtr(e + g_offPParts, 8)) continue;
+        if (*(uint8_t**)(e + g_offPParts) != m.data || (*(int*)(e + g_offPParts + 4) & 0x1FFFFFFF) <= m.idx) continue;   // (its particles
+        uint8_t* pp = m.data + m.idx * kParticleSize;                                                                    //  made anew)
+        if (!IsBadWritePtr(pp, 12)) *(FVector*)pp = m.was;
+    }
+    g_nPartMoved = 0;
+    if (!g_nBoltMoved) return;
+    int offLoc, offRot;
+    if (UE2_ActorOffsets(offLoc, offRot))
+        for (int i = 0; i < g_nBoltMoved; ++i) {
+            void* a = g_boltMoved[i].obj;
+            if (UE2_IsLive(a) && !IsBadReadPtr((uint8_t*)a + offLoc, 12)) *(FVector*)((uint8_t*)a + offLoc) = g_boltMoved[i].was;
+        }
+    g_nBoltMoved = 0;
+}
+// Before the frame is drawn (ue2.cpp hkDraw, after PumpInput - the left pistol's shots are made there): each bolt still
+// hidden that's now as far out of the muzzle as its effect reaches back - or gone, or a quarter of a second old - is let
+// go; any effect a shot has by now (its own came in PostBeginPlay) is hidden with it.
 void Motion_BoltsBeforeDraw()
 {
     if (!g_nBolts) return;
@@ -3299,6 +3664,8 @@ void Motion_BoltsBeforeDraw()
     const double now = NowSec();
     const float share = g_cfg.boltHide * 0.01f;
     int offLoc, offRot; const bool locs = UE2_ActorOffsets(offLoc, offRot);
+    void* pawn = g_viewActor; V3 pawnAt = v3(0, 0, 0);   // (where you are now: what you've moved since each was fired)
+    const bool pawnOk = g_cfg.boltFromGun && locs && BoltRef(pawn, offLoc, pawnAt);
     int keep = 0;
     for (int i = 0; i < g_nBolts; ++i) {
         HiddenBolt b = g_bolts[i];
@@ -3313,15 +3680,62 @@ void Motion_BoltsBeforeDraw()
         }
         if (b.fx && !(b.reach > 0.0f)) b.reach = BoltReach(b.fx);
         const float reach = b.reach > 1.0f ? b.reach : kBoltReachDefault;
+        const bool locOk = alive && locs && !IsBadReadPtr((uint8_t*)b.proj + offLoc, 12);
+        if (alive) BoltSend(b);                         // (at its full speed from here)
+        if (locOk && b.pathLog && b.pathN < 14) {       // its first frames, for the log: how far it went each frame
+            const FVector& L0 = *(const FVector*)((uint8_t*)b.proj + offLoc);
+            const V3 cur = v3(L0.X, L0.Y, L0.Z);
+            b.path[b.pathN++] = len(sub(cur, b.last));
+            b.last = cur;
+        }
+        if (b.pathLog && (b.pathN >= 14 || !alive)) {
+            b.pathLog = false;
+            char pth[200] = "";
+            size_t lp = 0;
+            for (int k = 0; k < b.pathN && lp < sizeof(pth) - 8; ++k) lp += snprintf(pth + lp, sizeof(pth) - lp, " %.0f", b.path[k]);
+            const V3 went = sub(b.last, b.at);              // (which way it really flew, against the way it faced as it was made)
+            char way[96] = "";
+            if (len(went) > 40.0f && len(b.face) > 0.9f) snprintf(way, sizeof(way), "; it flew %.2f deg off the way it faced as it was made%s",
+                                                                 AngDeg(norm(went), b.face), b.turned ? " (turned onto the barrel)" : "");
+            Log("Bolts: '%s' frame by frame - units it went each frame:%s%s%s", b.cls, pth, alive ? "" : " (then gone)", way);
+        }
         float out = -1.0f;                              // how far it is from the muzzle it left
-        if (alive && locs && !IsBadReadPtr((uint8_t*)b.proj + offLoc, 12)) {
+        if (locOk) {
             const FVector& L = *(const FVector*)((uint8_t*)b.proj + offLoc); out = len(sub(v3(L.X, L.Y, L.Z), b.at));
         }
         const double age = now - b.t0;
-        if (!alive || !(share > 0.0f) || age >= kBoltMaxHideS || out >= reach * share) {   // out of the barrel (or gone): drawn
-            if (b.projHid) HideUnref(b.proj, alive);
-            if (b.fx && b.fxHid) HideUnref(b.fx, UE2_IsLive(b.fx));
-            if (g_boltLogs < 8) {
+        const bool show = !alive || !(share > 0.0f) || age >= kBoltMaxHideS || out >= reach * share;
+        bool follow = false;                            // (drawn moved with you, this frame)
+        if (show && alive && locOk && pawnOk && b.pawn == pawn && age < kBoltFollowMaxS) {
+            const V3 moved = sub(pawnAt, b.pawn0);
+            const float m = len(moved);
+            const float from = share > 0.0f ? reach * share : 0.0f;       // (where it's first shown)
+            const float t = (out - from) / kBoltEase;
+            const float w = t <= 0.0f ? 1.0f : t >= 1.0f ? 0.0f : 1.0f - t * t * (3.0f - 2.0f * t);
+            if (w > 0.0f && m < kBoltFollowMaxMove) {
+                follow = true;
+                if (m > 0.25f) {
+                    const V3 by = mul(moved, w);
+                    BoltDrawMoved(b.proj, by, offLoc);
+                    if (b.fx) {
+                        BoltFxParticlesMoved(b.fx, by, offLoc);          // (before its actor: against where that really is)
+                        BoltDrawMoved(b.fx, by, offLoc);
+                    }
+                    if (!b.followLogged && m > 4.0f && g_followLogs < 4) {
+                        b.followLogged = true; ++g_followLogs;
+                        char cs[48]; BoltFxCoords(b.fx, cs, sizeof(cs));
+                        Log("Bolts: '%s' drawn from your gun - you'd moved %.0f units since you fired it (%.0f ms ago); drawn %.0f units "
+                            "over, %.0f units out of the muzzle, onto its own path %.0f units further (its effect's emitters keep their "
+                            "particles %s: 1 relative to it, 0 in the world)", b.cls, m, age * 1000.0, len(by), out,
+                            from + kBoltEase - out, cs[0] ? cs : "?");
+                    }
+                }
+            }
+        }
+        if (show) {                                     // out of the barrel (or gone): drawn
+            if (b.projHid) { HideUnref(b.proj, alive); b.projHid = false; }
+            if (b.fx && b.fxHid) { HideUnref(b.fx, UE2_IsLive(b.fx)); b.fxHid = false; }
+            if (!b.shown && share > 0.0f && g_boltLogs < 8) {
                 ++g_boltLogs;
                 if (alive) Log("Bolts: '%s' shown %.0f units out of the muzzle, %.0f ms and %d frames after it was fired - its effect reaches %.0f units "
                                "each way%s%s", b.cls, out, age * 1000.0, b.frames, reach, b.reach > 1.0f ? "" : b.fx ? " (taken: its size unread)" : " (taken: no effect of its own)",
@@ -3329,11 +3743,13 @@ void Motion_BoltsBeforeDraw()
                 else Log("Bolts: '%s' was gone %.0f ms after it was fired, still hidden (%d frames) - it hit something right in front of the gun",
                          b.cls, age * 1000.0, b.frames);
             }
-            continue;
+            b.shown = true;
+            if (!alive || (!b.pathLog && !follow)) continue;   // (done with - or still drawn from your gun, or followed for the log)
+        } else {
+            if (!b.projHid) { HideRef(b.proj); b.projHid = true; }
+            if (b.fx && !b.fxHid) { HideRef(b.fx); b.fxHid = true; }
+            ++b.frames;
         }
-        if (!b.projHid) { HideRef(b.proj); b.projHid = true; }
-        if (b.fx && !b.fxHid) { HideRef(b.fx); b.fxHid = true; }
-        ++b.frames;
         g_bolts[keep++] = b;
     }
     g_nBolts = keep;
@@ -3700,13 +4116,98 @@ void Motion_EffectSpawned(void* a)
     V3 at; FRotator rot;
     if (UE2_ActorOffsets(offLoc, offRot) && FlashPose(1, at, rot)) PutFlash(a, at, rot, offLoc, offRot, "as it was spawned");
 }
+// ---- your shots straight down the barrel (ShotsDownBarrel, v155). The game aims each of your gun's shots at its own
+// target point (Controller.TargetLocation): what a line from your eye along the aim hits - the flat game's crosshair, its
+// gun beside the camera firing at what the middle of the screen shows. In VR that line runs from your eye, parallel to the
+// barrel and a hand's breadth or more beside it, so each shot left the muzzle aimed across at it: off the barrel - and off
+// RCVR's crosshair, which is on the barrel's line - by as much as your eye is beside the barrel, wherever you aimed (some
+// 2 to 5 degrees at 10 m, more close by: the logs showed shots up to 4.5 degrees off). Each one is turned onto the barrel
+// as it's made (its PreBeginPlay, before it takes its speed from its rotation), by the turn that takes the game's line
+// onto the barrel: whatever spread the gun gives its shots stays. Each kind of shot is turned from its first: v155 waited
+// for one aimed right at the game's point first (within a quarter of a degree) - with the DC-17m's spread that was its
+// 7th shot, so a burst went off the barrel before it was turned. Now a kind is only left alone once its shots are seen
+// aimed down the barrel more often than at the game's point (where the two lines are a degree or more apart, each shot
+// counts for the nearer) - and one that's right down the barrel already (within a quarter of a degree, the game's point
+// three quarters or more off it) is left as it is whatever its kind (v157). The left pistol's (fired by RCVR down its own
+// barrel) aren't touched.
+struct AimKind { char cls[48]; int atT, atB; };       // its shots seen nearer the game's target point / the barrel
+static AimKind g_aimKinds[16];
+static int g_nAimKinds = 0, g_aimLogs = 0, g_offVelocity = -2;
+static V3 DirOfRot(const FRotator& r) { const float p = r.Pitch * kRotToRad, y = r.Yaw * kRotToRad; return v3(cosf(p) * cosf(y), cosf(p) * sinf(y), sinf(p)); }
+static float AngDeg(V3 a, V3 b) { return acosf(fmaxf(-1.0f, fminf(1.0f, dot(a, b)))) / kDeg; }
+static V3 RotateOnto(V3 v, V3 from, V3 to)           // v, turned by the turn that takes from onto to (unit vectors)
+{
+    V3 k = cross(from, to);
+    const float sn = len(k), cs = dot(from, to);
+    if (sn < 1e-7f) return v;
+    k = mul(k, 1.0f / sn);
+    return add(add(mul(v, cs), mul(cross(k, v), sn)), mul(k, dot(k, v) * (1.0f - cs)));   // (Rodrigues)
+}
+static void ShotDownBarrel(void* proj, const char* cls)
+{
+    if (!g_cfg.shotsDownBarrel || g_leftFiring || !g_haveEye || g_scriptedNow || g_calib || !Motion_Active() || VR_InScreenMode()) return;
+    int offLoc, offRot;
+    if (!UE2_ActorOffsets(offLoc, offRot) || IsBadReadPtr((uint8_t*)proj + offLoc, 12) || IsBadReadPtr((uint8_t*)proj + offRot, 12)) return;
+    V3 F, R, U;
+    if (!GunAxes(F, R, U)) return;                       // the aim RCVR gives the game: down the gun's barrel
+    const V3 Fw = norm(ToWorldDir(F));
+    FVector T;
+    void* pc = g_lastPC;
+    if (!pc || !UE2_IsLive(pc) || !UE2_TargetLocation(pc, T)) return;
+    const FVector L = *(const FVector*)((uint8_t*)proj + offLoc);
+    FRotator* Rr = (FRotator*)((uint8_t*)proj + offRot);
+    V3 c = sub(v3(T.X, T.Y, T.Z), v3(L.X, L.Y, L.Z));
+    const float dist = len(c);
+    if (!(dist > 1.0f)) return;
+    c = mul(c, 1.0f / dist);
+    const V3 a = DirOfRot(*Rr);
+    const float conv = AngDeg(c, Fw), toT = AngDeg(a, c), toB = AngDeg(a, Fw);
+    AimKind* k = nullptr;                                // (what's been seen of this kind of shot)
+    for (int i = 0; i < g_nAimKinds; ++i) if (!strcmp(g_aimKinds[i].cls, cls)) { k = &g_aimKinds[i]; break; }
+    if (!k && g_nAimKinds < 16) { k = &g_aimKinds[g_nAimKinds++]; snprintf(k->cls, sizeof(k->cls), "%s", cls); k->atT = k->atB = 0; }
+    const char* what = nullptr;
+    V3 nd = a;
+    bool turn = false;
+    if (conv < 0.15f) what = nullptr;                    // (the game's target point is on the barrel's line: nothing to do)
+    else {
+        if (k && conv >= 1.0f) { if (toT <= toB) ++k->atT; else ++k->atB; }   // (well apart: which it's nearer says how
+        if (toB < 0.25f && conv >= 0.75f)                                       //  this kind is aimed)
+            what = "was already right down the barrel - left as it is";         // (v157: a grenade the game throws along your
+        else if (k && k->atB >= 2 && k->atB > k->atT)                           //  aim, say - from its first, not its third)
+            what = "left as the game aimed it (this kind is aimed down the barrel more often than at the game's target point)";
+        else {
+            nd = norm(RotateOnto(a, c, Fw)); turn = true;
+            what = toT < 0.25f ? "was aimed at the game's target point - now straight down the barrel"
+                               : "was aimed at the game's target point, with the gun's spread - turned onto the barrel, its spread kept";
+        }
+    }
+    if (turn) {
+        g_turnedProj = proj;                             // (BoltTrack, next: its flight is checked against this a frame on)
+        Rr->Yaw   = Norm16(ToRot(atan2f(nd.y, nd.x)));
+        Rr->Pitch = Norm16(ToRot(atan2f(nd.z, sqrtf(nd.x * nd.x + nd.y * nd.y))));
+        if (g_offVelocity == -2) g_offVelocity = OffIn("Actor", "Velocity");   // (a speed it already has: turned with it)
+        if (g_offVelocity > 0 && !IsBadReadPtr((uint8_t*)proj + g_offVelocity, 12)) {
+            FVector* v = (FVector*)((uint8_t*)proj + g_offVelocity);
+            const float sp = sqrtf(v->X * v->X + v->Y * v->Y + v->Z * v->Z);
+            if (sp > 1.0f) { v->X = nd.x * sp; v->Y = nd.y * sp; v->Z = nd.z * sp; }
+        }
+    }
+    if (what && g_aimLogs < 12) {
+        ++g_aimLogs;
+        Log("Shots: '%s' %s (the game's target point %.0f units away, %.1f deg off the barrel; the shot %.1f deg off that point's line, "
+            "%.1f off the barrel; this kind's seen nearer the point %d, the barrel %d)", cls, what, dist, conv, toT, toB, k ? k->atT : 0, k ? k->atB : 0);
+    }
+}
 // A projectile your pawn just fired (ue2.cpp: its PreBeginPlay): where it starts against the muzzle of the gun you see
 // (DrawnMuzzle - where RCVR has the shots leave), and which way it flies against that gun's barrel as it's drawn. The
 // first three of each gun's, twelve in all. A shot that starts behind the muzzle, or flies off the barrel, shows here.
 void Motion_ShotSpawned(void* proj, const char* cls)
 {
     if (!proj || !cls) return;
-    BoltTrack(proj, cls);                                // (a laser bolt: kept hidden until it's out of the barrel)
+    g_turnedProj = nullptr;
+    ShotDownBarrel(proj, cls);                           // (straight down the barrel, not at what your eye's line hits)
+    BoltTrack(proj, cls);                                // (a laser bolt: sent off at its full speed, kept hidden until it's
+                                                         //  out of the barrel, and drawn leaving the gun you hold as you move)
     if (g_shotLogs >= kShotLogs) return;
     static char seen[8][64]; static int seenN[8]; static int nSeen = 0;
     int k = -1;
@@ -3753,7 +4254,7 @@ static bool LeftHandleVec(WeaponCfg* w, V3& hv)
 }
 // 1: the point is under the gun, as a hand holding it from below; 0: it isn't (above: cm over the underside,
 // side: cm off its centre line); -2: past the muzzle / behind the stock; -1: can't tell.
-static int UnderGunTest(WeaponCfg* w, V3 tpos, float* above, float* side)
+static int UnderGunTest(WeaponCfg* w, V3 tpos, float* above, float* side, float reach)
 {
     V3 Fw, Rw, Uw, O;
     if (!w || !w->haveBox || w->mf < 0 || w->mu < 0 || !GunWorld(w, Fw, Rw, Uw, O)) return -1;
@@ -3769,12 +4270,13 @@ static int UnderGunTest(WeaponCfg* w, V3 tpos, float* above, float* side)
     if (side) *side = fabsf(r - centre) / cm;
     // your controller's grip point sits in your fist: a few cm below the palm on the underside, or a little
     // up the gun's flank when your fingers wrap round it
-    return (u < bottom + 3.0f * cm && u > bottom - 14.0f * cm && fabsf(r - centre) < 7.0f * cm) ? 1 : 0;
+    const float k2 = reach > 0.1f ? reach : 1.0f;            // (Two-handed reach: the zone that many times as big)
+    return (u < bottom + 3.0f * cm * k2 && u > bottom - 14.0f * cm * k2 && fabsf(r - centre) < 7.0f * cm * k2) ? 1 : 0;
 }
-static bool UnderGun(WeaponCfg* w, V3 tpos)
+static bool UnderGun(WeaponCfg* w, V3 tpos, float reach)
 {
     float ab = 0.0f, sd = 0.0f;
-    int t = UnderGunTest(w, tpos, &ab, &sd);
+    int t = UnderGunTest(w, tpos, &ab, &sd, reach);
     static DWORD logged = 0;
     if (t == 0 && GetTickCount() - logged > 2000) {
         logged = GetTickCount();
@@ -3818,21 +4320,30 @@ float Motion_WeaponScale(float gameDS)
     if (w->haveBox && !w->userSized && w->mf >= 0 && ExactGrip(w) >= 0) {
         // the game's own proportions: gun and commando hand at the same scale (ExactGunK)
         float k = ExactGunK();                                                  // world units per model unit
-        w->scale = k / g_gameDS;
+        w->base = k / g_gameDS;
         if (!w->sizeLogged) {
             w->sizeLogged = true;
             float lenM = (w->bmax[w->mf / 2] - w->bmin[w->mf / 2]) * k / g_cfg.worldScale;
-            Log("3P weapon '%s': sized to the game's first-person proportions (%.2f m long, size %.2f) - the commando grip fits it exactly",
-                w->name, lenM, w->scale * (w->socket ? w->sockS : 1.0f));
+            Log("3P weapon '%s': sized to the game's first-person proportions (%.2f m long, size %.2f) - the commando grip fits it exactly%s",
+                w->name, lenM * GunMul(w), w->base * GunMul(w) * (w->socket ? w->sockS : 1.0f),
+                GunMul(w) != 1.0f ? " (with Gun size)" : "");
         }
     } else if (w->haveBox && !w->userSized && w->mf >= 0) {
         float lenUU = (w->bmax[w->mf / 2] - w->bmin[w->mf / 2]) * g_gameDS;       // as the game draws it
         float target = (lenUU < 40.0f ? 0.30f : 0.65f) * g_cfg.worldScale;
-        if (lenUU > 1.0f) w->scale = target / lenUU;
+        if (lenUU > 1.0f) w->base = target / lenUU;
         if (!w->sizeLogged) {
             w->sizeLogged = true;
             Log("3P weapon '%s': %.0f units long as the game draws it -> size %.2f for a %.2f m %s",
-                w->name, lenUU, w->scale, target / g_cfg.worldScale, lenUU < 40.0f ? "sidearm" : "rifle");
+                w->name, lenUU, w->base, target / g_cfg.worldScale, lenUU < 40.0f ? "sidearm" : "rifle");
+        }
+    }
+    w->scale = w->base * GunMul(w);                     // (yours or the game's - with Gun size on top)
+    {   // Gun size, as it changes (the menu)
+        static float lastMul = 1.0f; static int logs = 0;
+        if (GunMul(w) != lastMul && logs++ < 6) {
+            lastMul = GunMul(w);
+            Log("Gun size: every gun %.2f times its own size (now '%s' %.2f)", lastMul, w->name, w->scale);
         }
     }
     return w->scale * (w->socket ? w->sockS : 1.0f);   // socket guns: the model itself is drawn at the fit's scale
@@ -7512,13 +8023,14 @@ static void AnchorPose(WeaponCfg* w, float k, V3 Pt, V3 Ft, V3 Rt, V3 Ut, FVecto
 // Size of a holstered gun's model (DrawScale), as it would be in your hand.
 static float HolsterScale(WeaponCfg* w, float defDS)
 {
-    if (w->userSized) return w->scale * defDS;
-    if (w->haveBox && w->mf >= 0 && ExactGrip(w) >= 0) return ExactGunK();
+    const float mul = GunMul(w);                       // (Gun size on top of its own)
+    if (w->userSized) return w->base * mul * defDS;
+    if (w->haveBox && w->mf >= 0 && ExactGrip(w) >= 0) return ExactGunK() * mul;
     if (w->haveBox && w->mf >= 0) {
         float ext = w->bmax[w->mf / 2] - w->bmin[w->mf / 2];
-        if (ext > 0.5f) return ((ext * defDS < 40.0f ? 0.30f : 0.65f) * g_cfg.worldScale) / ext;
+        if (ext > 0.5f) return ((ext * defDS < 40.0f ? 0.30f : 0.65f) * g_cfg.worldScale) / ext * mul;
     }
-    return w->scale * defDS;
+    return w->base * mul * defDS;
 }
 // The mesh filter for a holstered gun whose cell / magazine is out (0: none out): as Motion_HideGunMag.
 static int CellOutFilter(void* weapon)

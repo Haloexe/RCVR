@@ -47,6 +47,10 @@ static bool     g_wtOff = false;                         // this eye: UFrameFX::
 static bool     g_ffxOff = false;                        // this eye: the game's frame effects drew the world off-screen
 static bool     g_tintDone = false;                      // this eye: the game's screen colour drawn (or none to draw)
 static bool     g_ffxSeenOff = false;                    // ...in some eye lately (they work: night vision is theirs)
+// for the log (v155: "the guns and the body doubled slightly" in low-light vision): this eye's overlay draws (your gun,
+// the body - ue2.cpp's DrawActor), how many came before the low-light pass, and whether the helmet came
+static int      g_ovl = 0, g_ovlAtNV = -1, g_nvLogs = 0;
+static bool     g_helmetEye = false;
 static int      g_ffxOffAge = 1000;                      // eyes since that was last seen
 static uint32_t g_grainSeed = 0x2545F491u;
 
@@ -115,6 +119,12 @@ void NightVision_EyeBegin()
     g_eyeDone = false;
     g_tintDone = false;
     g_wtOff = g_ffxOff = false;
+    g_ovl = 0; g_ovlAtNV = -1; g_helmetEye = false;
+    static int sessions = 0;                                                      // (each time it's turned on - the first
+    if (!(g_cfg.nightVision && g_vmNight) && g_nvLogs != 99) {                    //  four times - a few)
+        if (g_nvLogs) ++sessions;
+        g_nvLogs = sessions < 4 ? 0 : 99;
+    }
     if (g_ffxOffAge < 1000) ++g_ffxOffAge;
     if (g_ffxOffAge > 240) g_ffxSeenOff = false;                                  // (not for a couple of seconds: gone)
     static uint64_t grainFrame = ~0ull;                                           // the grain moves on each frame - the same
@@ -138,6 +148,8 @@ void NightVision_FrameFxWorld()
     } else if (logOff++ == 0) Log("Frame effects: on, but the world went straight to the screen (anti-aliasing) - night vision is drawn by RCVR");
 }
 static bool Active() { return g_cfg.nightVision && g_level > 0.0f && VR_Ready() && !g_ffxSeenOff; }
+bool NightVision_Wanted() { return g_cfg.nightVision && g_vmNight && Now() - g_noteT < 1.0; }
+bool NightVision_FrameFxWork() { return g_ffxSeenOff; }   // the game's frame effects draw its view off-screen (seen lately)
 // The game's own frame-effect passes (UFrameFX::AccumulateWorkingTarget, MipWorkingTarget, DrawAccumulator): left out
 // while RCVR's night vision is drawn - with nothing drawn off-screen they'd only draw their empty textures over the view.
 bool NightVision_SkipFrameFx()
@@ -386,6 +398,7 @@ static void Draw(IDirect3DDevice9* dev, bool inScene)
         return;
     }
     g_eyeDone = true;
+    g_ovlAtNV = g_ovl;
 
     // the quad: pixel-exact over the whole picture
     const float W = (float)bd.Width, H = (float)bd.Height;
@@ -574,15 +587,31 @@ static void DrawTint(IDirect3DDevice9* dev, bool inScene)
 }
 
 // Just before the game draws the helmet (its 3D visor, then the HUD): the eye's picture is complete.
+void NightVision_NoteOverlay() { ++g_ovl; }
 void NightVision_BeforeHelmet(IDirect3DDevice9* dev)
 {
     if (VR_ScopePass()) return;
+    g_helmetEye = true;
     if (Active() && !g_eyeDone && !g_ffxOff) Draw(dev, true);
     DrawTint(dev, true);
 }
 // At the end of the eye (before RCVR's crosshair), if the helmet didn't come.
 void NightVision_AtCapture(IDirect3DDevice9* dev)
 {
+    const bool wasDone = g_eyeDone;
     if (Active() && !g_eyeDone && !g_ffxOff) Draw(dev, false);
     DrawTint(dev, false);
+    // what each eye had, the first few eyes each time it's turned on (doubled guns and body were reported in it)
+    if (g_cfg.nightVision && g_vmNight && !VR_ScopePass() && g_nvLogs < 4) {
+        ++g_nvLogs;
+        Log("Night vision: eye %d - %s; %d overlay draws (your gun, the body) %s; the helmet %s; the game's frame effects %s; Game's "
+            "helmet visor %s", VR_CurrentEye(),
+            g_ffxOff || g_ffxSeenOff ? "drawn by the game's own frame effects" : wasDone ? "drawn by RCVR before the helmet" :
+            g_eyeDone ? "drawn by RCVR at the end of the eye" : "NOT drawn",
+            g_ovl, g_ovlAtNV < 0 ? "(no low-light pass of RCVR's in this eye)" : "", g_helmetEye ? "drawn" : "not drawn",
+            g_ffxOff ? "drew the world off-screen" : g_ffxSeenOff ? "work (seen lately)" : "didn't draw off-screen",
+            g_cfg.gameVisor ? "on" : "off");
+        if (g_ovlAtNV >= 0) Log("Night vision: eye %d - %d of those overlay draws came before RCVR's low-light pass, %d after it",
+                                VR_CurrentEye(), g_ovlAtNV, g_ovl - g_ovlAtNV);
+    }
 }

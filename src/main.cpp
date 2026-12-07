@@ -103,10 +103,17 @@ void LoadConfig(const char* ini)
     c.motionControls     = IniBool (ini, "MotionControls",     c.motionControls);
     c.leftHanded         = IniBool (ini, "LeftHanded",         c.leftHanded);
     c.twoHanded          = IniBool (ini, "TwoHanded",          c.twoHanded);
+    c.twoHandReach       = IniFloat(ini, "TwoHandReach",       c.twoHandReach);
+    if (!(c.twoHandReach >= 50.0f)) c.twoHandReach = 50.0f; if (c.twoHandReach > 400.0f) c.twoHandReach = 400.0f;
+    c.twoHandKeep        = IniBool (ini, "TwoHandKeep",        c.twoHandKeep);
     c.aimPitch           = IniFloat(ini, "AimPitch",           c.aimPitch);
     c.aimFollowsGun      = IniBool (ini, "AimFollowsGun",      c.aimFollowsGun);
     c.boltHide           = IniFloat(ini, "BoltHide",           c.boltHide);
     if (!(c.boltHide >= 0.0f)) c.boltHide = 0.0f; if (c.boltHide > 300.0f) c.boltHide = 300.0f;
+    c.shotsDownBarrel    = IniBool (ini, "ShotsDownBarrel",    c.shotsDownBarrel);
+    c.boltFullSpeed      = IniBool (ini, "BoltFullSpeed",      c.boltFullSpeed);
+    c.boltFromGun        = IniBool (ini, "BoltFromGun",        c.boltFromGun);
+    c.visionBlur         = IniBool (ini, "VisionBlur",         c.visionBlur);
     c.aimConvergence     = IniFloat(ini, "AimConvergence",     c.aimConvergence);
     c.muzzleForward      = IniFloat(ini, "MuzzleForward",      c.muzzleForward);
     c.snapTurn           = IniBool (ini, "SnapTurn",           c.snapTurn);
@@ -131,6 +138,8 @@ void LoadConfig(const char* ini)
     c.crosshairSize      = IniFloat(ini, "CrosshairSize",      c.crosshairSize);
     c.hudFov             = IniFloat(ini, "HudFov",             c.hudFov);
     c.hudUp              = IniFloat(ini, "HudUp",              c.hudUp);
+    c.hudWidth           = IniFloat(ini, "HudWidth",           c.hudWidth);
+    if (!(c.hudWidth >= 30.0f)) c.hudWidth = 30.0f; if (c.hudWidth > 150.0f) c.hudWidth = 150.0f;
     c.hands              = IniBool (ini, "Hands",              c.hands);
     c.thirdPersonWeapon  = IniBool (ini, "ThirdPersonWeapon",  c.thirdPersonWeapon);
     c.showBody           = IniBool (ini, "ShowBody",           c.showBody);
@@ -288,6 +297,8 @@ void LoadConfig(const char* ini)
     c.wristBack          = IniFloat(ini, "WristBack",          c.wristBack);
     c.thirdPersonMove    = IniBool (ini, "ThirdPersonMove",    c.thirdPersonMove);
     c.thirdPersonScale   = IniFloat(ini, "ThirdPersonScale",   c.thirdPersonScale);
+    c.gunSize            = IniFloat(ini, "GunSize",            c.gunSize);
+    if (!(c.gunSize >= 0.5f)) c.gunSize = 0.5f; if (c.gunSize > 2.0f) c.gunSize = 2.0f;
     c.supportUp          = IniFloat(ini, "SupportHandUp",      c.supportUp);
     c.supportSide        = IniFloat(ini, "SupportHandSide",    c.supportSide);
     c.handScale          = IniFloat(ini, "HandScale",          c.handScale);
@@ -321,8 +332,11 @@ void LoadConfig(const char* ini)
         strncat(userIni, "user.ini", sizeof(userIni) - strlen(userIni) - 1);
         char b[64] = "";
         GetPrivateProfileStringA("Engine.Input", "Minus", "", b, sizeof(b), userIni);
-        if (b[0]) Log("Weapon spawner key: the game also has - bound to '%s' (user.ini [Engine.Input] Minus=) - clear that binding, "
-                      "or set WeaponMenuKey in rcvr.ini to another key", b);
+        if (b[0] && _stricmp(b, "ShrinkHUD") == 0)            // (v158: set aside in the running game - bindings.cpp SpawnerKeyFree)
+            Log("Weapon spawner key: the game has - bound to 'ShrinkHUD' (user.ini [Engine.Input] Minus=) - RCVR sets that "
+                "aside in the game once it's running, so - opens the spawner and doesn't shrink the HUD");
+        else if (b[0]) Log("Weapon spawner key: the game also has - bound to '%s' (user.ini [Engine.Input] Minus=) - it runs as "
+                           "well when - opens the spawner: clear that binding, or set WeaponMenuKey in rcvr.ini to another key", b);
         else Log("Weapon spawner: the - key opens it (the game has nothing on that key)");
     }
 }
@@ -1404,6 +1418,7 @@ static void VbbSize(float s, UINT gw, UINT gh, UINT& w, UINT& h)
     if (w < gw) w = gw;
     if (h < gh) h = gh;
 }
+float RCVR_RenderScaleNow() { return g_rcvrVbb.bb ? g_rcvrVbb.sx : 1.0f; }   // (the Headset resolution in use: 1 = the game's own size)
 bool RCVR_RenderSize(float s, unsigned* w, unsigned* h)
 {
     if (!g_rcvrVbb.gw || !g_rcvrVbb.gh || !w || !h) return false;

@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v154"
+#define RCVR_VERSION "v158"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -57,9 +57,16 @@ struct Config {
     bool  motionControls     = true;   // hands, aiming and controller input
     bool  leftHanded         = false;  // gun in the left hand
     bool  twoHanded          = true;   // hold left grip near the gun to brace it with both hands
+    float twoHandReach       = 100.0f; // % of how far from the gun the other hand takes hold of it, and strays before it lets go
+    bool  twoHandKeep        = false;  // the other hand keeps hold of the gun until its grip is let go, however far it strays
     float aimPitch           = 0.0f;   // extra barrel pitch (degrees) on top of the controller's aim pose
     bool  aimFollowsGun      = true;   // the aim turns with the gun's own calibration (F12): shots go down the barrel you see
     float boltHide           = 100.0f; // your laser bolts hidden until this far out of the muzzle, % of how far their streak reaches; 0 = off
+    bool  shotsDownBarrel    = true;   // the game's own shots turned straight down the barrel (it aims them at what your eye's line hits)
+    bool  boltFullSpeed      = true;   // your laser bolts sent off at their full speed (they start slow and speed up: as you strafe they fell back)
+    bool  boltFromGun        = true;   // as you move, each bolt drawn leaving the gun you hold, easing onto its own path (drawing only)
+    bool  visionBlur         = false;  // the vision modes' blurred picture (low-light, incapacitated, zoom): 0 = the sharp one in VR, 1 = the
+                                       // game's blur, made from each eye's own picture (in the game's own order it was the other eye's)
     float aimConvergence     = 1000.f; // Unreal units: shots from the eye cross the barrel line at this distance (fallback)
     float muzzleForward      = 30.0f;  // Unreal units from the hand to the muzzle along the barrel
     bool  snapTurn           = true;   // right stick: snap turn (else smooth)
@@ -82,6 +89,7 @@ struct Config {
     float crosshairSize      = 1.0f;   // crosshair size multiplier
     float hudFov             = 55.0f;  // degrees the game's flat HUD is fitted into (0 = leave it as the game draws it)
     float hudUp              = 0.0f;   // degrees the fitted HUD is raised (+) or lowered (-)
+    float hudWidth           = 100.0f; // % of the HUD's own width: less pulls its left and right sides in towards the middle
     bool  hands              = true;   // draw gloves on both controllers
     bool  showBody           = false;  // experimental: your whole commando body under you (head hidden; arms into your gloves)
     int   bodyHands          = 1;      // full body's hands: 1 its own (the guns sized to fit them), 2 its own (guns sized
@@ -107,6 +115,7 @@ struct Config {
     bool  thirdPersonWeapon  = true;   // hold the weapon's third-person model (no arms) instead of the first-person arms+gun
     bool  thirdPersonMove    = true;   // move the 3P model with SetLocation/SetRotation while drawing (0 = memory writes only)
     float thirdPersonScale   = 0.45f;   // default size of third-person weapon models in the hand
+    float gunSize            = 1.0f;    // every gun in your hands and holsters this many times its own size
     float handScale          = 1.0f;   // glove size
     bool  commandoGloves     = true;
     bool  hideFrameFx        = true;   // skip full-screen frame-copy effects (they break in VR: the black square)
@@ -258,6 +267,9 @@ bool VR_Init();                                 // vr.cpp
 void VR_Shutdown();
 bool VR_IsActive();                             // VR running and head tracking on
 bool VR_Ready();                                // VR running
+bool VR_HeadsetInUse(const char** level = nullptr);   // vr.cpp (v158): false only when SteamVR says the headset is idle / in standby
+bool VR_InputAvailable();                       // vr.cpp (v158): false while SteamVR gives the controllers to something else
+void RCVR_BringGameToFront(const char* why);    // motion.cpp (v158): the game's window to the front, for a click or button meant for it
 void VR_ApplyToCamera(FVector& loc, FRotator& rot);   // called from the PlayerCalcView hook
 bool VR_OnPresent(IDirect3DDevice9* dev);             // before the real Present; false = skip it
 void VR_OnDeviceCreated(IDirect3DDevice9* dev);
@@ -506,6 +518,9 @@ bool  NightVision_SkipFrameFx();                      // leave out the game's ow
 void  NightVision_BeforeHelmet(IDirect3DDevice9* dev);   // draw it into the picture before the helmet and its HUD
 void  NightVision_AtCapture(IDirect3DDevice9* dev);   // ...or at the end of the eye, if the helmet didn't come
 void  NightVision_OnDeviceReset();
+void  NightVision_NoteOverlay();                       // an overlay actor drawn (your gun, the body): for the log
+bool  NightVision_Wanted();                           // the game's in its low-light mode (and RCVR's night vision is on)
+bool  NightVision_FrameFxWork();                      // the game's frame effects draw its view off-screen (seen lately)
 void  VR_HudEyeMap(float c[4]);                       // vr.cpp: the helmet HUD's canvas in this eye (NDC: c0 x + c2, c1 y + c3)
 void  Scope_DrawLens(IDirect3DDevice9* dev, const float eye[3]);   // inside Hands_Draw: world, view, projection set
 void  Scope_OnDeviceReset();

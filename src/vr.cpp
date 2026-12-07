@@ -162,7 +162,16 @@ static void ReleaseD3D9Surfaces() { MT_Quiesce(); ReleaseShared(); SafeRelease(g
 static float g_gameT = 0.0f, g_gameTv = 0.0f;
 static bool  g_projSeenThisFrame = false;
 
-static float Trim() { return g_cfg.exactProjection && g_cfg.stereoMode != 0 ? 1.0f : g_cfg.viewTrim; }
+// Exact per-eye view and the game's frame effects (v157). With its frame effects at work (Bloom, the vision modes) the
+// game draws its view into a texture and puts it on the screen through several passes of its own - each a picture drawn
+// over a whole target by a vertex shader. Exact per-eye view remaps every vertex shader's output for the eye, so each
+// of those passes zoomed the picture and pushed it aside again: three times over by the time it reached the screen
+// (a player who got ExactProjection=1 with a settings file not his own: "that weird broken vision thing"). While the
+// frame effects are seen at work it's set aside, and the standard view (the eye's part cut out of the game's wider
+// picture) is used; it comes back by itself when they stop (Bloom and Blur off in the game's video options).
+static bool g_exactBlocked = false;
+static bool ExactOn() { return g_cfg.exactProjection && !g_exactBlocked; }
+static float Trim() { return ExactOn() && g_cfg.stereoMode != 0 ? 1.0f : g_cfg.viewTrim; }
 
 // ---- automatic FOV
 static float g_reqT = 0.0f, g_reqTv = 0.0f;   // headset needs (max over both eyes)
@@ -345,9 +354,25 @@ static void UpdateC95()
     if (g_remapOn) RemapCoeffs(g_eye, c[0], c[2], c[1], c[3]);   // (kx, ky, ox, oy)
     RCVR_SetC95(c);
 }
+static void ExactGuard()                                // (as a frame's eyes begin)
+{
+    const bool block = g_cfg.exactProjection && g_cfg.stereoMode != 0 && NightVision_FrameFxWork();
+    if (block == g_exactBlocked) return;
+    g_exactBlocked = block;
+    static int logs = 0;
+    if (logs < 6) {
+        ++logs;
+        if (block) Log("Exact per-eye view: set aside - the game's frame effects (Bloom, Blur) are drawing its view off-screen, and "
+                       "each of their passes would be remapped for the eye again (a zoomed, displaced picture). The standard view "
+                       "is used while they're on; ExactProjection stays as you set it");
+        else Log("Exact per-eye view: in use again - the game's frame effects no longer draw its view off-screen");
+    }
+    if (g_texW) ComputeBounds(false);                   // (the zoom, ViewTrim, counts again - or no longer)
+}
 static void RemapBegin()
 {
-    g_remapOn = g_active && g_cfg.exactProjection && g_cfg.stereoMode != 0 && g_gameT > 0.0f && !VR_InScreenMode();
+    ExactGuard();
+    g_remapOn = g_active && ExactOn() && g_cfg.stereoMode != 0 && g_gameT > 0.0f && !VR_InScreenMode();
     ReapplyProjection();
     UpdateC95();
 }
@@ -519,7 +544,7 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
         // how much of the picture an eye sees (the game's frame is wider than an eye's view, and is cut to it unless
         // Exact per-eye view is on), against what SteamVR asks for - and where to get more
         float du = fminf(g_bounds[0].uMax, 1.0f) - fmaxf(g_bounds[0].uMin, 0.0f), dv = fminf(g_bounds[0].vMax, 1.0f) - fmaxf(g_bounds[0].vMin, 0.0f);
-        if (g_cfg.exactProjection && g_cfg.stereoMode != 0) du = dv = 1.0f;
+        if (ExactOn() && g_cfg.stereoMode != 0) du = dv = 1.0f;
         UINT uw = (UINT)(fmaxf(du, 0.0f) * w + 0.5f), uh = (UINT)(fmaxf(dv, 0.0f) * h + 0.5f);
         bool low = g_recW && uw < g_recW * 8 / 10 && g_cfg.renderScale < 2.99f;
         Log("Each eye sees about %ux%u of the %ux%u picture (SteamVR's size for this headset: %ux%u)%s", uw, uh, w, h, g_recW, g_recH,
@@ -537,6 +562,27 @@ const vr::TrackedDevicePose_t* VR_Poses()    { return g_allPoses; }
 void  VR_RecenterBasis(float& yaw0, float pos0[3]) { yaw0 = g_yaw0; pos0[0] = g_pos0[0]; pos0[1] = g_pos0[1]; pos0[2] = g_pos0[2]; }
 bool  VR_RecenterValid() { return !g_recenterPending; }
 bool VR_Ready()    { return g_active; }
+// (v158) The headset on someone's head, as far as SteamVR can tell: false only when it says the headset is idle or in
+// standby (its proximity sensor, or no movement for 10 s). What it can't tell counts as in use. `level` gets its word.
+bool VR_HeadsetInUse(const char** level)
+{
+    const char* l = "not running";
+    bool use = false;
+    if (g_active && g_hmd) {
+        switch (g_hmd->GetTrackedDeviceActivityLevel(vr::k_unTrackedDeviceIndex_Hmd)) {
+        case vr::k_EDeviceActivityLevel_Idle:         l = "idle"; break;
+        case vr::k_EDeviceActivityLevel_Idle_Timeout: l = "idle"; break;
+        case vr::k_EDeviceActivityLevel_Standby:      l = "in standby"; break;
+        case vr::k_EDeviceActivityLevel_UserInteraction:
+        case vr::k_EDeviceActivityLevel_UserInteraction_Timeout: l = "in use"; use = true; break;
+        default:                                      l = "unknown"; use = true; break;
+        }
+    }
+    if (level) *level = l;
+    return use;
+}
+// (v158) The controllers are the game's: false while SteamVR gives them to something else (its dashboard).
+bool VR_InputAvailable() { return g_active && g_hmd && g_hmd->IsInputAvailable(); }
 
 bool VR_Init()
 {
@@ -1166,7 +1212,7 @@ static void Stats(bool screen)
         if (!vsLogged && g_vsReal + g_vsFvf > 0) {
             vsLogged = true;
             Log("Exact per-eye view %s: %d shader / %d fixed-function draws set up in 5 s%s",
-                g_cfg.exactProjection ? "ON" : "off", g_vsReal, g_vsFvf,
+                ExactOn() ? "ON" : g_exactBlocked ? "set aside (the game's frame effects are on)" : "off", g_vsReal, g_vsFvf,
                 g_vsReal ? " - the game uses vertex shaders; if some objects look misplaced, set ExactProjection=0" : "");
         }
         g_vsReal = g_vsFvf = 0;
