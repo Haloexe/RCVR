@@ -149,6 +149,7 @@ void NightVision_FrameFxWorld()
 }
 static bool Active() { return g_cfg.nightVision && g_level > 0.0f && VR_Ready() && !g_ffxSeenOff; }
 bool NightVision_Wanted() { return g_cfg.nightVision && g_vmNight && Now() - g_noteT < 1.0; }
+bool NightVision_FrameFxWork() { return g_ffxSeenOff; }   // the game's frame effects draw its view off-screen (seen lately)
 // The game's own frame-effect passes (UFrameFX::AccumulateWorkingTarget, MipWorkingTarget, DrawAccumulator): left out
 // while RCVR's night vision is drawn - with nothing drawn off-screen they'd only draw their empty textures over the view.
 bool NightVision_SkipFrameFx()

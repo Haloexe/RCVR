@@ -490,8 +490,8 @@ void Motion_BoltsBeforeDraw();
 void Motion_BoltsAfterDraw();
 void Motion_FlashesPlace();
 // ---- for the log (v156: low-light vision still showed the gun and the body twice in v155): as it's turned on, the
-// frame effects' passes in each eye, in the order the game makes them, and how the last one blended into the picture.
-// The first three frames, the first three times it's turned on.
+// frame effects' passes in each eye, in the order the game makes them - and what RCVR does in them (v157: [sharp], or
+// Mip(first): see OwnBlur). The first three frames, the first three times it's turned on.
 static char g_fxTrace[384];
 static int  g_fxTraceLen = 0, g_fxTraceFrames = 0;
 static bool g_fxTraceOn = false;
@@ -3090,9 +3090,9 @@ static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, 
 // (UFrameFX::AccumulateWorkingTarget: by 255 less FrameFX.Blur, the controller's Blur and the vision mode's MotionBlur -
 // the low-light mode has some). In VR the picture before is the other eye's (or the scope's view), so anything near - the
 // gun in your hand - showed twice, a ghost of it beside it. In VR each picture replaces the one before: those three are
-// 0 for that pass, and put back after it. v156: for each of the frame effects' passes, not just that one - v155 left
-// them out of it alone and the low-light mode still showed the gun twice, so one of the others reads them too (the
-// last, DrawAccumulator, may blend the picture over what's on the screen by them: there, the other eye's).
+// 0 for that pass, and put back after it. The passes that make the blurred copies (UFrameFX::BlurTarget, from
+// MipWorkingTarget) blend each over the one before by FrameFX.Blur too - a hit's blur: left out of that pass as well
+// (v156). SetWorkingTarget and DrawAccumulator read none of the three (the engine's code, read in v157).
 struct AccumNoBlur {
     uint8_t* b1 = nullptr; uint8_t v1 = 0;     // FrameFX.Blur
     uint8_t* b2 = nullptr; uint8_t v2 = 0;     // its VisionMode's MotionBlur
@@ -3125,13 +3125,66 @@ struct AccumNoBlur {
     }
     ~AccumNoBlur() { if (b1) *b1 = v1; if (b2) *b2 = v2; if (b3) *b3 = v3; }
 };
+// ---- the vision modes' blurred picture (v157). A vision mode's shader can take a blurred copy of the picture beside the
+// sharp one (the frame effects' first half-size mip, or a later one: VisionMode.BlurPasses says which). The low-light mode
+// shows nothing else: its shader makes its black and white from the blurred copy alone. But the game makes those copies
+// AFTER it has used them - FPlayerSceneNode::Render calls AccumulateWorkingTarget (the vision mode's shader), then
+// MipWorkingTarget (the copies), then DrawAccumulator - so each picture gets the copy made for the one before it. On a
+// monitor that's the frame before, and nobody can tell. In VR the one before is the OTHER EYE'S: in low-light vision
+// each eye was shown the other eye's view. Far things look much the same from both eyes; the gun, your hands and the
+// body don't - they sat at the wrong depth and showed twice ("night vision 3D is slightly off", v154 - v156 looked for
+// it in the motion blur, which had long been left out). And the copy is a 4-sample blur whose samples sit a pixel of the
+// GAME's picture apart: with Headset resolution above 100% that's several of the real pixels, so the blur came out as
+// four separate copies of everything, some 0.4 degrees apart.
+// VisionBlur=0 (as it starts): BlurPasses is 0 for the vision mode's pass, so the engine hands its shader the sharp
+// picture - this eye's own - in the blurred one's place (what it does itself with the game's Blur and Bloom off).
+// VisionBlur=1: the game's blur, but made first - MipWorkingTarget is run before AccumulateWorkingTarget (and not again
+// after), so each picture uses its own copy. (Bloom, drawn by DrawAccumulator, always had this picture's own.)
+float RCVR_RenderScaleNow();                    // (main.cpp: how many times the game's own size each eye is drawn at)
+static bool g_mipEarly = false;                 // this picture's copies are made already (VisionBlur=1)
+struct OwnBlur {
+    int* bp = nullptr; int was = 0;
+    OwnBlur(void* ffx, void* edx, void* vp, void* ri)
+    {
+        if (!VR_Ready() || !ffx || !LooksLikeUObject(ffx)) return;
+        static int oVM = -2, oBP = -2;
+        if (oVM == -2) { oVM = UE2_PropOffsetIn("FrameFX", "VisionMode"); oBP = UE2_PropOffsetIn("VisionMode", "BlurPasses"); }
+        if (oVM <= 0 || oBP <= 0) return;
+        void* vm = *(void**)((uint8_t*)ffx + oVM);
+        if (!vm || !LooksLikeUObject(vm)) return;
+        int* p = (int*)((uint8_t*)vm + oBP);
+        const int passes = *p;
+        if (passes <= 0 || passes > 8) return;                     // (this mode's shader isn't given a blurred copy)
+        static void* said[8]; static int nSaid = 0;                 // (each such vision mode, the first time)
+        bool known = false;
+        for (int i = 0; i < nSaid; ++i) known = known || said[i] == vm;
+        if (!known && nSaid < 8) {
+            said[nSaid++] = vm;
+            const char* n = UE2_ObjName(vm);
+            const float rs = RCVR_RenderScaleNow();
+            if (!g_cfg.visionBlur)
+                Log("Vision mode '%s': its blurred picture (%d pass%s) left out in VR - the game makes it after it's used, so each eye "
+                    "got the other eye's (the gun and the body showed twice), and its four samples sit a pixel of the game's picture "
+                    "apart (%.1f of the headset picture's, at Headset resolution %.0f%%). The sharp picture, this eye's own, in its "
+                    "place (VisionBlur=0)", n ? n : "?", passes, passes == 1 ? "" : "es", rs, rs * 100.0f);
+            else
+                Log("Vision mode '%s': its blurred picture (%d pass%s) made before it's used (VisionBlur=1) - in the game's own order "
+                    "each eye got the other eye's%s", n ? n : "?", passes, passes == 1 ? "" : "es",
+                    rs > 1.2f ? "; at this Headset resolution its four samples are far apart, so it shows everything four times over" : "");
+        }
+        if (!g_cfg.visionBlur) { bp = p; was = passes; *p = 0; FxTrace(" [sharp]"); return; }
+        if (!g_mipEarly) {                                         // the copies of THIS picture, now
+            g_mipEarly = true;
+            FxTrace(" Mip(first)");
+            oMipWT(ffx, edx, vp, ri);
+        }
+    }
+    ~OwnBlur() { if (bp) *bp = was; }
+};
 void UE2_LogProps(void* obj, const char* what);
 static void __fastcall hkSetWorkingTarget(void* self, void* edx, void* vp, void* ri)
 {
-    {
-        AccumNoBlur nb(self, vp);
-        oSetWorkingTarget(self, edx, vp, ri);
-    }
+    oSetWorkingTarget(self, edx, vp, ri);
     IDirect3DDevice9* dev = VR_Device();
     if (!dev || VR_ScopePass()) { FxTrace(" SetWorkingTarget"); return; }
     IDirect3DSurface9* rt = nullptr; IDirect3DSurface9* bb = nullptr;
@@ -3145,6 +3198,7 @@ static void __fastcall hkSetWorkingTarget(void* self, void* edx, void* vp, void*
 }
 static void __fastcall hkAccumulateWT(void* self, void* edx, void* vp, void* ri)
 {
+    g_mipEarly = false;                                            // (a new picture: its blurred copies aren't made yet)
     if (!VR_ScopePass()) NightVision_FrameFxWorld();
     if (NightVision_SkipFrameFx()) { FxTrace(" Accumulate(left out)"); return; }
     static bool dumped = false;                                    // (the low-light mode's frame effects, once: what they have)
@@ -3157,11 +3211,13 @@ static void __fastcall hkAccumulateWT(void* self, void* edx, void* vp, void* ri)
     }
     FxTrace(" Accumulate");
     AccumNoBlur nb(self, vp);                                      // (each eye's picture on its own: see AccumNoBlur)
+    OwnBlur ob(self, edx, vp, ri);                                 // (...and the vision mode's blurred copy its own: see OwnBlur)
     oAccumulateWT(self, edx, vp, ri);
 }
 static void __fastcall hkMipWT(void* self, void* edx, void* vp, void* ri)
 {
     if (NightVision_SkipFrameFx()) { FxTrace(" Mip(left out)"); return; }
+    if (g_mipEarly) { g_mipEarly = false; FxTrace(" Mip(made already)"); return; }   // (VisionBlur=1: before this picture's Accumulate)
     FxTrace(" Mip");
     AccumNoBlur nb(self, vp);
     oMipWT(self, edx, vp, ri);
@@ -3169,20 +3225,9 @@ static void __fastcall hkMipWT(void* self, void* edx, void* vp, void* ri)
 static void __fastcall hkDrawAccum(void* self, void* edx, void* vp, void* ri)
 {
     if (NightVision_SkipFrameFx()) { FxTrace(" DrawAccumulator(left out)"); return; }
-    {
-        AccumNoBlur nb(self, vp);
-        oDrawAccum(self, edx, vp, ri);
-    }
-    if (g_fxTraceOn) {                                             // (how its last draw went onto the screen)
-        IDirect3DDevice9* dev = VR_Device();
-        DWORD ab = 99, sb = 99, db = 99, tf = 0, bf = 0;
-        if (dev) {
-            dev->GetRenderState(D3DRS_ALPHABLENDENABLE, &ab); dev->GetRenderState(D3DRS_SRCBLEND, &sb);
-            dev->GetRenderState(D3DRS_DESTBLEND, &db); dev->GetRenderState(D3DRS_TEXTUREFACTOR, &tf);
-            dev->GetRenderState(D3DRS_BLENDFACTOR, &bf);
-        }
-        FxTrace(" DrawAccumulator(blend %lu: src %lu dest %lu, texture factor %08lX, blend factor %08lX)", ab, sb, db, tf, bf);
-    }
+    g_mipEarly = false;                                            // (the picture's done: the next one makes its own)
+    FxTrace(" DrawAccumulator");
+    oDrawAccum(self, edx, vp, ri);
 }
 typedef int (__fastcall* SubText_t)(void* self, void* edx, void* vp, void* pc, float a, float b, int c);
 static SubText_t oSubText = nullptr;

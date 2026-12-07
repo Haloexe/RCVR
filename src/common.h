@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v156"
+#define RCVR_VERSION "v157"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -65,6 +65,8 @@ struct Config {
     bool  shotsDownBarrel    = true;   // the game's own shots turned straight down the barrel (it aims them at what your eye's line hits)
     bool  boltFullSpeed      = true;   // your laser bolts sent off at their full speed (they start slow and speed up: as you strafe they fell back)
     bool  boltFromGun        = true;   // as you move, each bolt drawn leaving the gun you hold, easing onto its own path (drawing only)
+    bool  visionBlur         = false;  // the vision modes' blurred picture (low-light, incapacitated, zoom): 0 = the sharp one in VR, 1 = the
+                                       // game's blur, made from each eye's own picture (in the game's own order it was the other eye's)
     float aimConvergence     = 1000.f; // Unreal units: shots from the eye cross the barrel line at this distance (fallback)
     float muzzleForward      = 30.0f;  // Unreal units from the hand to the muzzle along the barrel
     bool  snapTurn           = true;   // right stick: snap turn (else smooth)
@@ -515,6 +517,7 @@ void  NightVision_AtCapture(IDirect3DDevice9* dev);   // ...or at the end of the
 void  NightVision_OnDeviceReset();
 void  NightVision_NoteOverlay();                       // an overlay actor drawn (your gun, the body): for the log
 bool  NightVision_Wanted();                           // the game's in its low-light mode (and RCVR's night vision is on)
+bool  NightVision_FrameFxWork();                      // the game's frame effects draw its view off-screen (seen lately)
 void  VR_HudEyeMap(float c[4]);                       // vr.cpp: the helmet HUD's canvas in this eye (NDC: c0 x + c2, c1 y + c3)
 void  Scope_DrawLens(IDirect3DDevice9* dev, const float eye[3]);   // inside Hands_Draw: world, view, projection set
 void  Scope_OnDeviceReset();

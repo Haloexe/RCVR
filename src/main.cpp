@@ -113,6 +113,7 @@ void LoadConfig(const char* ini)
     c.shotsDownBarrel    = IniBool (ini, "ShotsDownBarrel",    c.shotsDownBarrel);
     c.boltFullSpeed      = IniBool (ini, "BoltFullSpeed",      c.boltFullSpeed);
     c.boltFromGun        = IniBool (ini, "BoltFromGun",        c.boltFromGun);
+    c.visionBlur         = IniBool (ini, "VisionBlur",         c.visionBlur);
     c.aimConvergence     = IniFloat(ini, "AimConvergence",     c.aimConvergence);
     c.muzzleForward      = IniFloat(ini, "MuzzleForward",      c.muzzleForward);
     c.snapTurn           = IniBool (ini, "SnapTurn",           c.snapTurn);
@@ -1414,6 +1415,7 @@ static void VbbSize(float s, UINT gw, UINT gh, UINT& w, UINT& h)
     if (w < gw) w = gw;
     if (h < gh) h = gh;
 }
+float RCVR_RenderScaleNow() { return g_rcvrVbb.bb ? g_rcvrVbb.sx : 1.0f; }   // (the Headset resolution in use: 1 = the game's own size)
 bool RCVR_RenderSize(float s, unsigned* w, unsigned* h)
 {
     if (!g_rcvrVbb.gw || !g_rcvrVbb.gh || !w || !h) return false;

@@ -55,7 +55,9 @@ If a box says d3dx9_43.dll is missing, install the DirectX End-User Runtime
 from Microsoft's website.
 
 Updating to a newer RCVR: copy just the new d3d8.dll over the old one. Keep
-your rcvr.ini: it holds your settings.
+your rcvr.ini: it holds your settings. Don't copy someone else's rcvr.ini
+over yours: settings that suit their PC and headset can break the picture
+on yours.
 
 Uninstalling: delete d3d8.dll, openvr_api.dll and rcvr.ini from
 GameData\System.
@@ -225,7 +227,7 @@ name in it - look a log over before posting it publicly.
 - No muzzle flash on the second pistol when dual wielding: since v154 each
   left shot makes the pistol's own flash at the left muzzle. If there's
   still none, send the log (the "Muzzle flash:" lines).
-- Shots seem to come from beside you as you strafe: since v156 your shots
+- Shots seem to come from beside you as you strafe: since v157 your shots
   fly straight down the barrel from the first ("Shots straight down the
   barrel"), your bolts leave at their full speed ("Bolts at full speed"),
   and as you move each one is drawn leaving the gun you hold ("Bolts drawn
@@ -236,6 +238,14 @@ name in it - look a log over before posting it publicly.
   reach" (WEAPONS) makes the zone bigger; "Two-handed: keep hold" keeps
   hold until you let go of the grip.
 - HUD readouts too far out to the sides: "HUD width" (VIEW) brings them in.
+- Night vision's depth looks off, or your gun and body show twice in it:
+  update to v157. With the game's Bloom or Blur on, the game showed each
+  eye the other eye's (blurred) picture; each eye now gets its own, sharp
+  ("Game's vision blur" off, VIEW).
+- The picture is zoomed, displaced or doubled as soon as a level loads:
+  "Exact per-eye view" (VIEW) was on with the game's Bloom or Blur on.
+  Since v157 it's set aside by itself while they're on. Before that:
+  RCVR menu > VIEW > "Restore recommended view settings".
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.
