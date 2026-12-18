@@ -1714,6 +1714,46 @@ void Motion_MenuClick(bool down) { HoldKey(IK_LeftMouse, down); }     // (only i
 unsigned Motion_MenuKeysSent() { return g_menuKeys; }
 void Motion_LaserTick(int hand, unsigned short us) { if (hand == 0 || hand == 1) Pulse(hand, us); }
 
+// ---- orders that keep your gun (OrderKeepsGun). The game's F1-F4 exec functions (CTPlayer) give the order, then switch
+// to the HandSignal "weapon" for the arm animation (SwitchWeapon(11)): the gun is put away for a second and a half, and
+// the first time that animation is loaded the game stalls half a second. Use on a squad marker (CTPlayer.Use ->
+// ExecuteMarker -> StartHandSignal) does the same. In VR the animation isn't drawn (ActionAnimations), so the gun just
+// vanishes - RCVR calls the exec function itself instead, with PlayerController.bOkToSwitchWeapon off for the call
+// (Engine's exec SwitchWeapon returns at once then), and puts that back as it was: what the function does happens, the
+// hand-signal weapon switch it ends with doesn't. False if it can't be done (the caller presses the key instead).
+static bool CallKeepingGun(const char* fn)
+{
+    static int off = -2;
+    static uint32_t mask = 0;
+    void* pc = g_lastPC;
+    if (!pc || !UE2_IsLive(pc)) return false;
+    if (off == -2) {
+        int o2 = -1; uint32_t m = 0;
+        if (UE2_BoolProp("PlayerController", "bOkToSwitchWeapon", o2, m) && o2 > 0 && m) {
+            off = o2; mask = m;
+            Log("Orders: PlayerController.bOkToSwitchWeapon at +0x%X (bit %08X) - squad orders keep your gun in your hand", off, mask);
+        } else {
+            off = -1;
+            Log("Orders: PlayerController.bOkToSwitchWeapon not found - orders press their keys (the gun goes away for the game's hand signal)");
+        }
+    }
+    if (off < 0 || IsBadWritePtr((uint8_t*)pc + off, 4)) return false;
+    uint32_t* w = (uint32_t*)((uint8_t*)pc + off);
+    const uint32_t was = *w & mask;
+    *w &= ~mask;
+    uint8_t parms[16] = {};
+    const bool ok = UE2_CallFunction(pc, fn, parms);
+    *w = (*w & ~mask) | was;
+    static int logs = 0;
+    if (logs++ < 10 || !ok) Log("Orders: %s %s", fn, ok ? "called directly - no hand-signal animation, the gun stays" : "not found - its key is pressed instead");
+    return ok;
+}
+static bool OrderKeepingGun(int o)
+{
+    static const char* const kFn[4] = { "SetStanceOffensive", "SetStanceDefensive", "SquadEngage", "CancelAllMarkers" };
+    return o >= 0 && o <= 3 && CallKeepingGun(kFn[o]);
+}
+
 void Motion_PumpInput(void* engine, void* viewport)
 {
     g_engine = engine; g_viewport = viewport;
@@ -1947,7 +1987,30 @@ void Motion_PumpInput(void* engine, void* viewport)
     HoldKey(g_cfg.keyGrenade,  eLTrig.down && !dual && Grenade_ButtonOK() && !Scav_Holding(0) && !Turret_Holding(0) && !Turret_FPView());   // left trigger: throw grenade (dual pistols: fire
                                                              // the left one; physical grenades: arms the one in that hand)
     DualUpdate(dt);
-    HoldKey(g_cfg.keyUse,      eX.down);                     // X: use / interact
+    // X: use / interact. On a squad marker - sending a squadmate to a position, or calling him off it (TargetType
+    // TGT_Marker 4 / TGT_MarkerCancel 5) - with OrderKeepsGun the game's Use is called directly instead of its key, as
+    // the orders are: CTPlayer.Use gives the marker's order (ExecuteMarker), and its hand-signal animation, which would
+    // put the gun away, is skipped (StartHandSignal's SwitchWeapon). StopUse follows as X comes up, as the key's would.
+    // Anything else (panels, charges, bacta, turrets, healing) still goes through the key: those need the game's own
+    // hand-signal "weapon" (the demolition plunger fires from it, for one).
+    {
+        static bool xDirect = false;
+        if (eX.pressed) {
+            xDirect = false;
+            const uint8_t tt = (g_offTargetType >= 0 && g_lastPC) ? *((uint8_t*)g_lastPC + g_offTargetType) : 0;
+            if (g_cfg.orderKeepsGun && (tt == 4 || tt == 5) && CallKeepingGun("Use")) {
+                xDirect = true;
+                static int xl = 0;
+                if (xl++ < 20) Log("Squad marker: %s by X - the gun stays", tt == 4 ? "a squadmate sent to it" : "called off it");
+            }
+        }
+        if (xDirect && !eX.down) {
+            uint8_t parms[16] = {};
+            if (g_lastPC && UE2_IsLive(g_lastPC)) UE2_CallFunction(g_lastPC, "StopUse", parms);
+            xDirect = false;
+        }
+        HoldKey(g_cfg.keyUse, eX.down && !xDirect);
+    }
     if (eY.pressed)      TapKey(g_cfg.keyMenu);              // Y: pause menu
     if (rcTap) TapKey(g_cfg.keyHeadlamp);                    // right stick click (a tap - held in, it's the RCVR menu): headlamp
     UpdateMelee();
@@ -1967,10 +2030,12 @@ void Motion_PumpInput(void* engine, void* viewport)
         if (eRDown.pressed  || (downed && eLDown.pressed))  order = 3;      // F4 Recall
     }
     if (order >= 0) {
-        TapKey(g_keyOrder[order]); lclickUsed = true;
+        const bool direct = g_cfg.orderKeepsGun && OrderKeepingGun(order);   // (the gun stays: no hand-signal animation)
+        if (!direct) TapKey(g_keyOrder[order]);
+        lclickUsed = true;
         static int ol = 0;
         static const char* nm[4] = { "Search & Destroy", "Form Up", "Secure Position", "Recall" };
-        if (ol++ < 12) Log("Squad order: %s%s", nm[order], downed ? " (while down)" : "");
+        if (ol++ < 12) Log("Squad order: %s%s%s", nm[order], downed ? " (while down)" : "", direct ? "" : " - by its key");
     }
     bool& crouch = g_crouchToggle;
     if (eLClick.released && !lclickUsed) crouch = !crouch;  // left stick click (tap): crouch toggle

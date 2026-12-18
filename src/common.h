@@ -130,6 +130,8 @@ struct Config {
     bool  ammoCounter        = true;
     bool  actionAnims        = false;  // the game's first-person arms doing an action (squad orders, hacking, charges, bacta)
                                        // (off: hidden - your own hands and body stay)
+    bool  orderKeepsGun      = true;   // squad orders from RCVR (sticks, X on a squad marker) skip the game's
+                                       // hand-signal animation, which puts the gun away for 1.5 s (off: as the game does it)
     bool  turrets            = true;   // turrets in VR: the gun drawn, taken in your hands and turned by them; your seat fixed
     float turretSpeed        = 1.5f;   // ...how fast it can follow your hands, x the game's own turning speed (0.25 - 4)
     bool  turretBody         = false;  // ...the full body drawn while you stand at one (off: only your gloves; never sitting)

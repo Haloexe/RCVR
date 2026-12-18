@@ -166,6 +166,7 @@ void LoadConfig(const char* ini)
     c.nightVisionBright  = IniFloat(ini, "NightVisionBrightness", c.nightVisionBright);
     c.ammoCounter        = IniBool (ini, "AmmoCounter",        c.ammoCounter);
     c.actionAnims        = IniBool (ini, "ActionAnimations",   c.actionAnims);
+    c.orderKeepsGun      = IniBool (ini, "OrderKeepsGun",      c.orderKeepsGun);
     c.turrets            = IniBool (ini, "Turrets",            c.turrets);
     c.turretSpeed        = IniFloat(ini, "TurretSpeed",        c.turretSpeed);
     if (!(c.turretSpeed >= 0.25f && c.turretSpeed <= 4.0f)) c.turretSpeed = 1.5f;

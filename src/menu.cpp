@@ -284,6 +284,8 @@ static Item g_items[] = {
     { IT_FLOAT,  "Crouch depth",            "CrouchDepth", &g_cfg.crouchDepth, 0, 0, 0.02f, 0.20f, 0.80f, "%.0f cm", 100, 0, 0, 0, 0, "How far below where you recentred your head goes before the game crouches." },
     { IT_BOOL,   "Action animations",      "ActionAnimations", 0, &g_cfg.actionAnims, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "The game's first-person arms when you give a squad order, hack a panel, set a charge or a mine, or use a bacta dispenser. Off (the default): hidden - your own hands and body stay and nothing floats in front of you. On: the game's animation plays in front of you, as on a flat screen." },
+    { IT_BOOL,   "Orders keep your gun",   "OrderKeepsGun", 0, &g_cfg.orderKeepsGun, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "Squad orders (the sticks, X on a squad marker) without the game's own hand-signal animation, which puts your gun away for a second and a half (and isn't drawn in VR anyway). Off: as the game does it." },
     { IT_BOOL,   "Show gloves",            "Hands", 0, &g_cfg.hands, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 },
     { IT_BOOL,   "Commando gloves (game model)", "CommandoGloves", 0, &g_cfg.commandoGloves, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "The game's own textured commando gloves. Off = simple built-in gloves." },
     { IT_BOOL,   "Gun hand wraps the gun", "GunGripHand", 0, &g_cfg.gunGripHand, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "Gun hand uses the game's grip pose round the gun." },
