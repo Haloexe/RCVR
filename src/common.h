@@ -130,6 +130,17 @@ struct Config {
     bool  ammoCounter        = true;
     bool  actionAnims        = false;  // the game's first-person arms doing an action (squad orders, hacking, charges, bacta)
                                        // (off: hidden - your own hands and body stay)
+    bool  handSignals        = false;  // squad orders by hand signal: hold the off hand's Y and sign; Y twice = Secure
+                                       // Position; Y + B = pause (off: Y is the pause menu, as before)
+    float signPushSpeed      = 0.9f;   // ...Search & Destroy (two pushes forward): each at least this fast (m/s)
+    float signPushCm         = 7.0f;   // ...and at least this far (cm)
+    float signDropCm         = 18.0f;  // ...Form Up: the hand lowered at least this far (cm)...
+    float signHighCm         = 25.0f;  // ...from no lower than this far below your eyes (cm)
+    float signCircleDeg      = 270.0f; // ...Recall: a level circle (a lasso), at least this many degrees round, either way
+    float signDoubleTapSec   = 0.4f;   // ...Secure Position: Y's second tap within this long of the first (s)
+    bool  signDump           = false;  // ...each sign's hand path written to rcvr_signs.csv (for tuning; a new file each run)
+    bool  orderKeepsGun      = true;   // squad orders from RCVR (signs, sticks, X on a squad marker) skip the game's
+                                       // hand-signal animation, which puts the gun away for 1.5 s (off: as the game does it)
     bool  turrets            = true;   // turrets in VR: the gun drawn, taken in your hands and turned by them; your seat fixed
     float turretSpeed        = 1.5f;   // ...how fast it can follow your hands, x the game's own turning speed (0.25 - 4)
     bool  turretBody         = false;  // ...the full body drawn while you stand at one (off: only your gloves; never sitting)
