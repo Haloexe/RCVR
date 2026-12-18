@@ -6,6 +6,7 @@
 //              relative to the recentred head origin (same basis the camera uses).
 //   world    : Unreal world. world = bodyEye + yaw(bodyYaw) * tracking * WorldScale.
 #include "common.h"
+#include "handsign.h"       // the squad hand signals' recogniser
 #include "art.h"            // the anti-armour round's size (radius, nose) for the physical reload; the DC-17m's modules' size
 #include "counter_data.h"   // where each gun's own ammo display sits on the gun in your hand
 #include <math.h>
@@ -184,6 +185,7 @@ static void Holster_Input(float dt);                // grabs and let-gos, once p
 static void Holster_GameTick();                     // inventory, fast weapon swap - every game tick
 static void Holster_Reset();                        // new level
 static bool Holster_HandBusy(int hand);             // reaching into a holster / just grabbed or let go: not a punch
+static bool Sign_HandBusy();                        // the free hand is making a squad hand signal (Y held): not a punch
 static int  CurSlot();
 static bool HolsterPose(int s, void* weapon, int hand, struct V3& P, struct V3& F, struct V3& R, struct V3& U);
 static void AnchorPose(WeaponCfg* w, float k, struct V3 Pt, struct V3 Ft, struct V3 Rt, struct V3 Ut, FVector& loc, FRotator& rot);
@@ -1571,6 +1573,7 @@ static void UpdateMelee()
         if (i == 0 && !gunHand && Reload_HandBusy()) { armed[i] = false; continue; }    // slamming a power cell home is not a punch
         if (Holster_HandBusy(i)) { armed[i] = false; continue; }                       // reaching for a gun on your body
         if (Scav_HandBusy(i)) { armed[i] = false; continue; }                          // holding a droid (throwing it isn't a punch)
+        if (i == 0 && Sign_HandBusy()) { armed[i] = false; continue; }                 // signing a squad order isn't a punch
         if (!armed[i] || now - lastStrike < 0.5) continue;
         float thr = g_cfg.meleeSpeed * (gunHand ? 1.35f : 1.0f);
         if (sp < thr) continue;
@@ -1714,6 +1717,54 @@ void Motion_MenuClick(bool down) { HoldKey(IK_LeftMouse, down); }     // (only i
 unsigned Motion_MenuKeysSent() { return g_menuKeys; }
 void Motion_LaserTick(int hand, unsigned short us) { if (hand == 0 || hand == 1) Pulse(hand, us); }
 
+// ---- squad orders by hand signal (HandSignals, off by default). The free hand's Y button (the left one, right-handed):
+//   hold Y, sign with that hand, let go of Y -
+//     two pushes forward, palm first ............ Search & Destroy (the game's F1)
+//     the hand up by your face, then brought down  Form Up (F2)
+//     a level circle, like a lasso .............. Recall (F4)
+//   Y tapped twice: Secure Position (F3), where your gun points as you tap the second time (it needs aiming).
+//   Hold Y and press B: the pause menu (Y alone no longer pauses; B first would have reloaded).
+// While Y is held for a sign, that hand's grip and trigger and the B button do nothing else - no grenade, no power
+// cell, no reload, no punch - and each stays that way until it is let go. With that hand busy (a grenade, a cell, a
+// module, the gun braced, the second pistol) Y still double-taps and pauses, but doesn't sign.
+// Every sign - or what it lacked - goes into rcvr.log as "Hand signal: ...": the Sign* settings tune it.
+static bool  HeadPose(Pose& H);                        // (with the holsters, further down)
+enum { SG_IDLE = 0, SG_SIGN, SG_HELD };              // Y up / held and signing / held for something else
+static const int kSignMax = 720;                      // (4 s at 180 frames a second)
+static SignSample g_sgS[kSignMax];                    // the hand while Y is held (handsign.h)
+static int    g_sgN = 0, g_sgState = SG_IDLE;
+static double g_sgT0 = 0.0, g_sgTapUp = -10.0, g_sgBusyUntil = 0.0;
+static bool   g_sgUsed = false;                       // this press of Y went to something else (B, a second tap)
+static V3     g_sgF = { 1, 0, 0 }, g_sgR = { 0, 1, 0 };   // your facing (level) as Y went down
+static float  g_sgPath = 0.0f;                        // how far the hand has gone since Y went down (metres)...
+static float  g_sgOff = 0.0f;                         // ...and the furthest it has been from where it was then
+static bool   g_sgMaskGrip = false, g_sgMaskTrig = false, g_sgMaskB = false;
+static Edge   g_sgB;                                  // B as pressed (eB itself is blanked while it's kept away)
+static int    g_sgOrder = -1;                         // this frame: an order to give (0..3 = the game's F1..F4)...
+static bool   g_sgPause = false;                      // ...or the pause menu
+static const char* const kSignOrder[4] = { "Search & Destroy", "Form Up", "Secure Position", "Recall" };
+
+static int    g_sgId = 0;                             // signs made this run (rcvr_signs.csv, rcvr.log "Hand signal #n")
+const char* RCVR_Dir();                               // (main.cpp: the game's System folder)
+
+static bool Sign_HandBusy() { return g_sgState == SG_SIGN || NowSec() < g_sgBusyUntil; }
+// Each sign's hand path, for tuning (SignDump): rcvr_signs.csv next to rcvr.log, a new file each run. One line a frame:
+// the sign's number, what it came to (0 / 1 / 3 = F1 / F2 / F4, -1 none), then the sample (handsign.h).
+static void SignDump(int id, int result)
+{
+    if (!g_cfg.signDump || g_sgN <= 0) return;
+    static bool fresh = true;
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "%srcvr_signs.csv", RCVR_Dir());
+    FILE* f = fopen(path, fresh ? "w" : "a");
+    if (!f) return;
+    if (fresh) { fprintf(f, "sign,result,t,px,py,pz,vx,vy,vz\n"); fresh = false; }
+    for (int i = 0; i < g_sgN; ++i) {
+        const SignSample& s = g_sgS[i];
+        fprintf(f, "%d,%d,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f\n", id, result, s.t, s.p.x, s.p.y, s.p.z, s.v.x, s.v.y, s.v.z);
+    }
+    fclose(f);
+}
 // ---- orders that keep your gun (OrderKeepsGun). The game's F1-F4 exec functions (CTPlayer) give the order, then switch
 // to the HandSignal "weapon" for the arm animation (SwitchWeapon(11)): the gun is put away for a second and a half, and
 // the first time that animation is loaded the game stalls half a second. Use on a squad marker (CTPlayer.Use ->
@@ -1753,6 +1804,101 @@ static bool OrderKeepingGun(int o)
     static const char* const kFn[4] = { "SetStanceOffensive", "SetStanceDefensive", "SquadEngage", "CancelAllMarkers" };
     return o >= 0 && o <= 3 && CallKeepingGun(kFn[o]);
 }
+static bool SignHandFree()
+{
+    return g_hand[0].grip.valid && !g_twoHanded && !g_lHold && !DualActive() && !Reload_HandBusy() && !Reload_HoldsCell() &&
+           !Module_Busy() && !Grenade_Busy(0) && !Scav_HandBusy(0) && !Turret_Holding(0) && !Holster_HandBusy(0) &&
+           !Sg_PumpHeld() && !Reload_GunOpen();
+}
+static void SignRecord()
+{
+    const Hand& h = g_hand[0];
+    Pose H;
+    if (g_sgN >= kSignMax || !h.grip.valid || !HeadPose(H)) return;
+    V3 rel = sub(h.grip.pos, H.pos);
+    SignSample s;
+    s.t = (float)(NowSec() - g_sgT0);
+    s.p.x = dot(rel, g_sgF); s.p.y = dot(rel, g_sgR); s.p.z = rel.z;
+    if (h.velValid) { s.v.x = dot(h.vel, g_sgF); s.v.y = dot(h.vel, g_sgR); s.v.z = h.vel.z; }
+    else s.v.x = s.v.y = s.v.z = 0.0f;
+    if (g_sgN > 0) {
+        const SgVec& q = g_sgS[g_sgN - 1].p, &o = g_sgS[0].p;
+        g_sgPath += len(v3(s.p.x - q.x, s.p.y - q.y, s.p.z - q.z));
+        float off = len(v3(s.p.x - o.x, s.p.y - o.y, s.p.z - o.z));
+        if (off > g_sgOff) g_sgOff = off;
+    }
+    g_sgS[g_sgN++] = s;
+}
+// Once per frame, as soon as the buttons are read (before anything that uses the free hand's grip or trigger, or B):
+// Y's presses and releases, the sign being made - and the buttons kept away from everything else meanwhile.
+// The order (or the pause) it comes to is given further down, with the game's other buttons.
+static void Sign_Input()
+{
+    g_sgOrder = -1; g_sgPause = false;
+    g_sgB.set(eB.down);                                   // (eB.down is the button itself, even while it's blanked)
+    auto keep = [](Edge& e, bool& m) { if (m) { if (e.down) e = Edge(); else m = false; } };   // until let go
+    if (!g_cfg.handSignals || g_calib || Menu_IsOpen() || VR_InScreenMode() || !g_hand[0].connected) {
+        if (g_sgState == SG_SIGN) g_sgBusyUntil = NowSec() + 0.4;
+        g_sgState = SG_IDLE; g_sgN = 0;
+        keep(eLGrip, g_sgMaskGrip); keep(eLTrig, g_sgMaskTrig); keep(eB, g_sgMaskB);
+        return;
+    }
+    static int logs = 0;
+    const double now = NowSec();
+    if ((eY.down && g_sgB.pressed) || (g_sgB.down && eY.pressed)) {   // Y + B: the pause menu
+        g_sgPause = true; g_sgUsed = true; g_sgMaskB = true;
+        if (g_sgState == SG_SIGN) g_sgBusyUntil = now + 0.4;
+        g_sgState = eY.down ? SG_HELD : SG_IDLE; g_sgN = 0;
+        if (logs++ < 400) Log("Hand signal: Y + B - pause menu");
+    } else if (eY.pressed) {
+        g_sgUsed = false; g_sgT0 = now; g_sgN = 0; g_sgPath = 0.0f; g_sgOff = 0.0f;
+        if (now - g_sgTapUp < g_cfg.signDoubleTapSec) {   // the second tap: Secure Position, where the gun points now
+            g_sgOrder = 2; g_sgUsed = true; g_sgTapUp = -10.0; g_sgState = SG_HELD;
+            Buzz(0, 3000, 0.06);
+            if (logs++ < 400) Log("Hand signal: Secure Position (Y tapped twice)");
+        } else if (SignHandFree()) {
+            Pose H; V3 f = v3(1, 0, 0);
+            if (HeadPose(H)) { f = v3(H.F.x, H.F.y, 0.0f); if (len(f) < 0.3f) f = v3(H.U.x, H.U.y, 0.0f); }
+            g_sgF = norm(f); g_sgR = v3(-g_sgF.y, g_sgF.x, 0.0f);
+            g_sgState = SG_SIGN;
+            g_sgMaskGrip = g_sgMaskTrig = true;           // that hand's grip and trigger: nothing else's while it signs
+        } else {
+            g_sgState = SG_HELD;
+            if (logs++ < 400) Log("Hand signal: Y held with that hand busy (holding something / bracing) - no sign");
+        }
+    }
+    if (eY.down) g_sgMaskB = true;                        // B with Y held is only ever the pause
+    if (g_sgState == SG_SIGN && eY.down) {
+        SignRecord();
+        if (g_sgN > 0 && g_sgS[g_sgN - 1].t > 4.0f) {     // held on and on: not a sign
+            g_sgState = SG_HELD; g_sgBusyUntil = now + 0.4; g_sgN = 0;
+            if (logs++ < 400) Log("Hand signal: Y held over 4 s - no sign");
+        }
+    }
+    if (eY.released) {
+        const double held = now - g_sgT0;
+        if (!g_sgUsed && held < 0.3 && g_sgOff < 0.05f) {
+            g_sgTapUp = now;                              // a tap - the first of two?
+        } else if (g_sgState == SG_SIGN && !g_sgUsed) {
+            char how[400];
+            SignParams P = { g_cfg.signPushSpeed, g_cfg.signPushCm, g_cfg.signDropCm, g_cfg.signHighCm, g_cfg.signCircleDeg };
+            int o = SignClassify(g_sgS, g_sgN, g_sgPath, P, how, sizeof(how));
+            if (o >= 0) {
+                g_sgOrder = o;
+                Buzz(0, 3000, 0.07);
+                ++g_sgId; SignDump(g_sgId, o);
+                if (logs++ < 400) Log("Hand signal #%d: %s - %s", g_sgId, kSignOrder[o], how);
+            } else if (g_sgOff >= 0.08f) {                // a sign, but none of them: two short buzzes
+                Buzz(0, 1400, 0.04); BuzzLater(0, 0.11, 1400, 0.04);
+                ++g_sgId; SignDump(g_sgId, -1);
+                if (logs++ < 400) Log("Hand signal #%d: not one of them - %s", g_sgId, how);
+            }
+        }
+        if (g_sgState == SG_SIGN) g_sgBusyUntil = now + 0.4;   // (the arm coming back down isn't a punch)
+        g_sgState = SG_IDLE; g_sgN = 0;
+    }
+    keep(eLGrip, g_sgMaskGrip); keep(eLTrig, g_sgMaskTrig); keep(eB, g_sgMaskB);
+}
 
 void Motion_PumpInput(void* engine, void* viewport)
 {
@@ -1788,6 +1934,8 @@ void Motion_PumpInput(void* engine, void* viewport)
     eLTrig.set(Trigger(L, eLTrig.down)); eLGrip.set(Grip(L, eLGrip.down));
     eX.set(Btn(L, vr::k_EButton_A)); eY.set(Btn(L, vr::k_EButton_ApplicationMenu));
     eLClick.set(Btn(L, vr::k_EButton_SteamVR_Touchpad));
+    Sign_Input();                                    // Y: squad hand signals (keeps that hand's grip / trigger and B
+                                                     // from everything below while it signs)
     LaserPump();                                     // a menu up: the laser pointer (each hand's pointer and trigger)
     Scav_Input(dt);                                  // first of all: a squeeze on a droid on your face tears it off
     Turret_Input(dt);                                // on a turret: a squeeze takes hold of its gun
@@ -1952,7 +2100,8 @@ void Motion_PumpInput(void* engine, void* viewport)
         }
         lastDir = dir;
         if (eA.pressed || eX.pressed || eRTrig.pressed) { TapKey(IK_Enter); if (logs++ < 10) Log("Revive menu: select"); }
-        if (eY.pressed) TapKey(g_cfg.keyMenu);              // pause menu still works
+        if (g_cfg.handSignals ? g_sgPause : eY.pressed) TapKey(g_cfg.keyMenu);   // pause menu still works (Y + B with
+                                                                                  // hand signals on)
         UpdateMelee();                                       // (keeps the haptics serviced)
         return;
     }
@@ -2011,7 +2160,7 @@ void Motion_PumpInput(void* engine, void* viewport)
         }
         HoldKey(g_cfg.keyUse, eX.down && !xDirect);
     }
-    if (eY.pressed)      TapKey(g_cfg.keyMenu);              // Y: pause menu
+    if (g_cfg.handSignals ? g_sgPause : eY.pressed) TapKey(g_cfg.keyMenu);   // Y: pause menu (hand signals on: Y + B)
     if (rcTap) TapKey(g_cfg.keyHeadlamp);                    // right stick click (a tap - held in, it's the RCVR menu): headlamp
     UpdateMelee();
     // ---- squad orders (the game's F1-F4): hold the left stick in + flick the right stick.
@@ -2029,13 +2178,16 @@ void Motion_PumpInput(void* engine, void* viewport)
         if (eRRight.pressed || (downed && eLRight.pressed)) order = 2;      // F3 Secure Position
         if (eRDown.pressed  || (downed && eLDown.pressed))  order = 3;      // F4 Recall
     }
+    bool bySign = false;
+    if (order < 0 && g_sgOrder >= 0) { order = g_sgOrder; bySign = true; }   // ...or a hand signal (Sign_Input)
     if (order >= 0) {
         const bool direct = g_cfg.orderKeepsGun && OrderKeepingGun(order);   // (the gun stays: no hand-signal animation)
         if (!direct) TapKey(g_keyOrder[order]);
-        lclickUsed = true;
+        if (!bySign) lclickUsed = true;
         static int ol = 0;
         static const char* nm[4] = { "Search & Destroy", "Form Up", "Secure Position", "Recall" };
-        if (ol++ < 12) Log("Squad order: %s%s%s", nm[order], downed ? " (while down)" : "", direct ? "" : " - by its key");
+        if (ol++ < 400) Log("Squad order: %s%s%s", nm[order], bySign ? " (hand signal)" : downed ? " (while down)" : "",
+                            direct ? "" : " - by its key");
     }
     bool& crouch = g_crouchToggle;
     if (eLClick.released && !lclickUsed) crouch = !crouch;  // left stick click (tap): crouch toggle

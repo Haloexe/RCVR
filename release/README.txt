@@ -101,10 +101,26 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
   Left grip ............ brace the gun with both hands; take a cell, a
                          grenade or an attachment from your chest
   X .................... use / interact (get on and off turrets)
-  Y .................... pause menu
+  Y .................... pause menu (with hand signals on: Y + B; below)
   Hold right stick in .. RCVR menu (about a second; again to close it)
   Punch or slash with your free hand: the wrist knife.
   Swing the gun hard:   a gun bash.
+
+  SQUAD ORDERS. Hold the left stick in and flick the right stick: up / left /
+  right / down = Search & Destroy / Form Up / Secure Position / Recall (F1-F4).
+  X on a squad marker sends a squadmate there (or calls him off it).
+  Your gun stays in your hand ("Orders keep your gun", OrderKeepsGun).
+
+  HAND SIGNALS (off to start: "Squad orders by hand signal" in the RCVR menu,
+  HandSignals=1). Then Y + B is the pause menu, and:
+  hold Y, sign with that (free) hand, let go of Y:
+    two pushes forward, palm first ...... Search & Destroy (F1)
+    hand up by your face, then down ..... Form Up (F2)
+    a level circle (a lasso) ............ Recall (F4)
+  Tap Y twice: Secure Position (F3), where your gun points.
+  A short buzz = order given, two short buzzes = sign not recognised.
+  The sticks still work too. Thresholds: "Sign: ..." in the RCVR menu (HANDS)
+  or Sign* in rcvr.ini; each sign is in rcvr.log ("Hand signal").
 
   The buttons press the game's own keys. If you changed a key in the game's
   Controls menu (put zoom on the right mouse button, say), the button follows

@@ -110,7 +110,9 @@ All keys can be remapped in `rcvr.ini`. Every 5 seconds the log records a `Perf:
 | Left grip (near the gun) | Brace the gun two-handed: the left hand sets the barrel direction |
 | Left grip (at your chest / belt) | Take a fresh power cell (DC-17m: push it into the well on the left of the gun) or magazine (heavy repeater: push it up into the gun from below) |
 | X | Use / interact |
-| Y | Pause menu |
+| Y | Pause menu (with hand signals on: hold Y and press B) |
+| Left stick in + right stick up / left / right / down | Squad orders: Search & Destroy / Form Up / Secure Position / Recall (F1-F4) |
+| Y + a hand signal (off by default) | Squad orders by hand signal - see [Squad orders by hand signal](#squad-orders-by-hand-signal) |
 | In menus | Point a controller at the menu (the laser) and pull its trigger to click; either stick = arrows, A = select, B / Y = back (see [Menus: the laser pointer](#menus-the-laser-pointer)) |
 
 **Your own key bindings.** The buttons press the game's keys: its default ones out of the box (left mouse to fire, right mouse to throw a grenade, and so on). If you've given an action another key in the game's Controls menu, the button follows it. For example, if you moved the grenade throw to the middle mouse button and put zoom on the right, the left trigger presses the middle button and still throws. RCVR compares the game's bindings as it has them now (its input object, which holds your profile's own) with the game's defaults (`System\User.ini`). If the key RCVR would press now runs something else, RCVR presses the key that runs the action. If no key or mouse button runs it, the button does nothing. `Key bindings:` in the log lists what each key runs and anything that moved. Set a `Key*` line in rcvr.ini to another key and that one is used as it is.
@@ -170,6 +172,22 @@ How it's drawn: the beam and the dot are two small SteamVR overlays of RCVR's ow
 - **Squad orders keep your gun (on by default).** The game's squad orders (F1-F4: Search & Destroy, Form Up, Secure Position, Recall; or hold the left stick in and flick the right stick up / left / right / down) and Use on a squad marker (X: sending a squadmate to a position, or calling him off it) end by switching to that `HandSignal` "weapon" for the arm animation, which puts your gun away for about a second and a half - with the animation hidden, the gun just vanished from your hand. RCVR now calls the order's own function (`SetStanceOffensive`, `SetStanceDefensive`, `SquadEngage`, `CancelAllMarkers`, `Use` / `StopUse`) itself, with `PlayerController.bOkToSwitchWeapon` off for the call, so the order is given and the gun stays. It also avoids the half-second stall the first time the animation loads. Panels, charges, bacta and the rest still go through the game's own key: they need that animation. "Orders keep your gun" in the RCVR menu (`OrderKeepsGun=0`) gives the game's own behaviour back. The log says `Orders: ...` and `Squad marker: ...`.
 - **Calibration (F12).** Calibration is saved per third-person model in `[Weapon.3P.<Class>]`. Quick 90° turns: right stick click for yaw, left stick click for roll, right trigger for pitch.
 - **Settings.** `Hands`, `ThirdPersonWeapon`, `HandScale`, `HandOffset*` and `HandPitch/Yaw/Roll` are in `rcvr.ini`.
+
+## Squad orders by hand signal
+
+Off by default: turn on "Squad orders by hand signal" in the RCVR menu (Hands) or set `HandSignals=1`. Then hold Y on your free hand (the left one, right-handed), make the commando's hand signal with that hand, and let go of Y:
+
+| Sign | Order |
+|---|---|
+| Two waves / pushes forward, palm first | Search & Destroy (F1) |
+| The hand up by your face, then brought down | Form Up (F2) |
+| A level circle, like a lasso (either way round) | Recall (F4) |
+| Y tapped twice | Secure Position (F3), where your gun points (it needs aiming, so it isn't a sign) |
+| Hold Y and press B | Pause menu (Y alone no longer pauses; Y first, or B would reload) |
+
+A short buzz says the order was given, two short buzzes that the sign wasn't one of them. While Y is held for a sign, that hand's grip and trigger and the B button do nothing else (no grenade, cell, reload or punch). With that hand busy (holding a grenade, a cell or a module, bracing the gun, the second pistol) Y still double-taps and pauses but doesn't sign. The stick orders keep working. The orders keep your gun in your hand, as the stick ones do (`OrderKeepsGun`).
+
+How it tells them apart (`src/handsign.h`): the free hand's path while Y is held, relative to your eyes and your facing as Y went down. Recall is a path that, seen from above, is round (not a long thin one), at least 4 cm across its short way and goes round its middle `SignCircleDeg` or more. Form Up is the hand brought down `SignDropCm` or more from no lower than `SignHighCm` below your eyes, travelling more up and down than forward or sideways. Search & Destroy is two pushes forward (`SignPushSpeed`, `SignPushCm`), travelling more forward and back than up and down or sideways. A wave forward traces a tall thin loop beside you, which only looks like a circle from in front - that's why Recall is judged from above. Every sign goes into the log as `Hand signal #n: ... - <measurements>`; the "Sign: ..." settings in the RCVR menu tune them. `SignDump=1` also writes each sign's hand path to `rcvr_signs.csv`, which `tools/signtest.cpp` can replay (see [Building](#building)).
 
 ## Full body and crouching for real
 
@@ -606,6 +624,8 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=i686-w64-m
 cmake --build build
 ```
 
+`tools/signtest.cpp` checks the hand-signal recogniser (`src/handsign.h`) on its own (any C++ compiler; MSVC: `cl /O2 /EHsc tools\signtest.cpp /Fe:signtest.exe`): made-up hand paths of each sign and of things that aren't one, then, given a `rcvr_signs.csv` (`SignDump=1`), the recorded signs again with the current thresholds - `signtest rcvr_signs.csv [labels=13-17:0,18-22:1,23-27:3] [PushSpeed=.. PushCm=.. DropCm=.. HighCm=.. CircleDeg=..]` (labels: sign numbers and the order meant, 0 / 1 / 3 = F1 / F2 / F4). `tools/data_session*_rcvr_signs.csv` are two recorded play sessions (Quest 2); session 2's signs 13-17, 18-22 and 23-27 were made as Search & Destroy, Form Up and Recall.
+
 `tools/arttest.cpp` checks `src/art.cpp` on its own (any C++17 compiler): it reads the game's packages as the DLL does and compares what it makes with a reference copy of RCVR's earlier built-in data, which isn't part of the source: `g++ -O2 -std=c++17 -I src -I <reference folder> tools/arttest.cpp src/art.cpp -o arttest && ./arttest <GameData folder>`.
 
 ## Code map
@@ -615,6 +635,7 @@ cmake --build build
 | `src/main.cpp` (Headset resolution) | The picture the game draws into instead of its back buffer (`VbbCreate` / `VbbRelease` with the device and each reset, `hkGetBackBuffer`, `VbbToWindow` at `Present`, `VbbWatch`: a new setting resets the device), the game's screen-pixel draws redrawn at its size (`RcvrVbbDraw`). d3d8to9 (`rcvr_ex.h`'s `RcvrVbb`) scales the game's viewports, cleared rects and copies, and reports the back buffer's own size - for the game's own render targets made bigger with it too (`RcvrScaledSize`, `RcvrScaledSurface`: a mark on the surface holds the size the game asked for). |
 | `src/main.cpp` | Entry from d3d8to9 into the real d3d9; `CreateDevice`/`Present`/`Reset`/`SetTransform` hooks; config; log (its first line names the build: `RCVR_VERSION` in `common.h`, shown on the menu's settings page too) |
 | `src/ue2.cpp` | MinHook detour of `UObject::ProcessEvent` that edits the `PlayerCalcView` output |
+| `src/motion.cpp` (squad orders) | `Sign_Input`: Y held on the free hand records its path (`SignRecord`), keeps that hand's grip, trigger and B from everything else meanwhile, and gives the order on release (`SignClassify` in `src/handsign.h`), Y twice Secure Position, Y + B the pause menu; `SignDump` writes `rcvr_signs.csv`. `CallKeepingGun` / `OrderKeepingGun`: an order's exec function (or `Use` on a squad marker) called with `PlayerController.bOkToSwitchWeapon` off, so the game's HandSignal weapon switch is skipped (`OrderKeepsGun`) |
 | `src/bindings.cpp` | The keys RCVR presses follow the player's own bindings (`Bindings_Update`, every 2 s from `motion.cpp` `Motion_PumpInput`): each key's command now (`ue2.cpp` `UE2_KeyBinding`: the `Engine.Input` object's string per key, from its `LeftMouse` property on) against the game's defaults (`System\User.ini [Engine.Input]`; the game keeps a player's changes in their profile's `User.ini` under `Save`). An action whose default key runs something else now is pressed on the key that runs it (`motion.cpp` `SendRaw` also presses the middle and side mouse buttons), or not at all. With the weapon spawner on − (`WeaponMenuKey`), the game's ShrinkHUD on that key is emptied in the running game (`SpawnerKeyFree`, `ue2.cpp` `UE2_ClearKeyBinding`: the key's string's count set to 0), again whenever the game puts it back |
 | `src/vr.cpp` | OpenVR setup, pose → Unreal camera maths, alternate-frame stereo, FOV detection, D3D9 → D3D11 copy and submit, the sniper scope's extra view |
 | `src/scope.cpp` | The sniper scope's image (the game's overlay and reticle) and its lens on the eyepiece |
