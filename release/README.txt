@@ -214,11 +214,14 @@ name in it - look a log over before posting it publicly.
   puts it back. Lowering it doesn't fix a doubled HUD. Since v143 your
   shots and crosshair stay on the gun's barrel at any setting.
 - The game's Helmet option works in VR (since v147): on, the HUD is on the
-  helmet's 3D visor; off, the plain HUD. "HUD size" and "HUD height" (VIEW)
-  size and raise the visor too (since v148; 84 is its own size). If the
-  visor looks doubled, turn off "Game's helmet visor" in the RCVR menu
-  (VIEW): the HUD is then drawn flat in the middle of your view, whatever
-  the option.
+  helmet's 3D visor; off, the plain HUD. "Visor size" and "HUD height"
+  (VIEW) size and raise the visor (84 is its own size). If the visor looks
+  doubled, turn off "Game's helmet visor" in the RCVR menu (VIEW): the HUD
+  is then drawn flat in the middle of your view, whatever the option.
+- The visor looks small, its rim floating round the middle of your view:
+  since v160 it has its own size, "Visor size" (VIEW, 100 to start).
+  Before v160 "HUD size" sized it, and that starts at 55, which drew the
+  visor at about half its size. "HUD size" now sizes only the flat HUD.
 - A gun sits wrong in your hand: press F12 (or "Calibrate held gun" in the
   RCVR menu, WEAPONS), move and turn it with the sticks, and press F12 again
   to save it for that gun. Since v150 your aim turns with it: the gun shoots

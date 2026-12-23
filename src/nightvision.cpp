@@ -10,8 +10,8 @@
 // In VR the game's frame effects don't reach the headset - the low-light mode only changed the fog and lit the headlamp.
 // So RCVR draws it: just before the game draws the helmet, each eye's picture is copied and put back through the same
 // sums (ps_2_0, assembled with the D3DX that d3d8to9 already loads). Its grain and window are made here, not taken from
-// the game's files. The window is laid out like the helmet HUD (HudFov, HudUp - vr.cpp VR_HudEyeMap), so it frames the
-// HUD as the game's does. The game's own frame-effect passes are left out while it's on (they'd only draw over the
+// the game's files. The window is laid out like the helmet HUD (HudFov - VisorFov on the game's 3D visor, v160 - and
+// HudUp: vr.cpp VR_HudEyeMap), so it frames the HUD as the game's does. The game's own frame-effect passes are left out while it's on (they'd only draw over the
 // picture); if the game's frame effects do turn out to work (its view drawn off-screen), they're left to it instead.
 #include "common.h"
 #include "d3dx9.hpp"

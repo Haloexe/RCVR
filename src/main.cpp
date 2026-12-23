@@ -137,6 +137,8 @@ void LoadConfig(const char* ini)
     c.hideGameCrosshair  = IniBool (ini, "HideGameCrosshair",  c.hideGameCrosshair);
     c.crosshairSize      = IniFloat(ini, "CrosshairSize",      c.crosshairSize);
     c.hudFov             = IniFloat(ini, "HudFov",             c.hudFov);
+    c.visorFov           = IniFloat(ini, "VisorFov",           c.visorFov);
+    if (!(c.visorFov >= 0.0f)) c.visorFov = 100.0f; if (c.visorFov > 150.0f) c.visorFov = 150.0f;
     c.hudUp              = IniFloat(ini, "HudUp",              c.hudUp);
     c.hudWidth           = IniFloat(ini, "HudWidth",           c.hudWidth);
     if (!(c.hudWidth >= 30.0f)) c.hudWidth = 30.0f; if (c.hudWidth > 150.0f) c.hudWidth = 150.0f;

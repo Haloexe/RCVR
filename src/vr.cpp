@@ -431,14 +431,19 @@ bool VR_HudCanvasMap(float W, float H, float& sx, float& sy, float& dy)
 
 // The helmet HUD's canvas in this eye's picture, as HudMoveVerts (VR_HudCanvasMap) and the eye's remap place it: canvas
 // NDC (x, y) -> eye NDC (c0 x + c2, c1 y + c3). For things laid out on the HUD's canvas (the night vision's visor window).
+// With the HUD on the game's 3D visor, the visor's size instead (Visor size, v160: ue2.cpp hkActorScene), so the window
+// matches the visor's glass.
 void VR_HudEyeMap(float c[4])
 {
     float s = 1.0f, sy = 1.0f, up = 0.0f;
-    if (g_active && !VR_InScreenMode() && g_cfg.hudFov > 1.0f && g_gameT > 0.0f && g_gameTv > 0.0f && g_texW && g_texH) {
-        s = tanf(g_cfg.hudFov * 0.5f * kPi / 180.0f) / g_gameT;
-        if (s > 1.0f) s = 1.0f;
+    float fov = UE2_VisorHudFov();
+    const bool onVisor = fov > 1.0f;                     // (the visor can be bigger than the view: its window too)
+    if (!onVisor) fov = g_cfg.hudFov;
+    if (g_active && !VR_InScreenMode() && fov > 1.0f && g_gameT > 0.0f && g_gameTv > 0.0f && g_texW && g_texH) {
+        s = tanf(fov * 0.5f * kPi / 180.0f) / g_gameT;
+        if (s > 1.0f && !onVisor) s = 1.0f;
         sy = s * ((float)g_texW / (float)g_texH) * 0.75f;
-        if (sy > 1.0f) sy = 1.0f;
+        if (sy > 1.0f && !onVisor) sy = 1.0f;
         up = tanf(g_cfg.hudUp * kPi / 180.0f) / g_gameTv;
     }
     c[0] = s; c[1] = sy; c[2] = 0.0f; c[3] = up;

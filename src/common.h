@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v159"
+#define RCVR_VERSION "v160"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -88,6 +88,9 @@ struct Config {
     bool  hideGameCrosshair  = true;   // hide the game's head-centred crosshair
     float crosshairSize      = 1.0f;   // crosshair size multiplier
     float hudFov             = 55.0f;  // degrees the game's flat HUD is fitted into (0 = leave it as the game draws it)
+    float visorFov           = 100.0f; // (v160) the game's 3D visor (GameVisor=1, its Visor option on): sized so its HUD spans this
+                                       // many degrees (84 = its own size, 0 = its own size). Before v160 HudFov sized it too: at
+                                       // 55 the whole visor came out at about half its size, its rim round the middle of the view
     float hudUp              = 0.0f;   // degrees the fitted HUD is raised (+) or lowered (-)
     float hudWidth           = 100.0f; // % of the HUD's own width: less pulls its left and right sides in towards the middle
     bool  hands              = true;   // draw gloves on both controllers
@@ -465,6 +468,7 @@ enum { MM_MENU = 1, MM_HOVER = 2, MM_SHOWN = 4, MM_SOURCE = 8, MM_NOARROW = 16, 
 int   UE2_MenuMouseOwn(float x, float y);
 void  UE2_MenuMouseRelease();
 bool  UE2_MenuNoRepeat();                       // (v159) the focused menu's repeat of a held button taken away (laser held down)
+float UE2_VisorHudFov();                        // (v160) degrees the HUD on the game's 3D visor spans in this view (Visor size), 0 = not on it
 void  Motion_LaserTick(int hand, unsigned short us);   // ...a tick in that hand
 HWND  RCVR_GameWindow();               // main.cpp: the window the game draws into
 void  Menu_ToggleWeapons();
