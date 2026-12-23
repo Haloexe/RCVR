@@ -293,6 +293,9 @@ static bool  g_calib = false;
 static bool  g_calibToggleReq = false;
 void Motion_ToggleCalibration() { g_calibToggleReq = true; }
 static char  g_weaponName[64] = "";
+// (v164) A gun to calibrate, and the controllers yours to do it with: not on the game's menus or a loading screen.
+bool Motion_CanCalibrate() { return g_weaponName[0] && !VR_InScreenMode(); }
+void Menu_CalibCard(bool on);                       // menu.cpp: the calibration's controls, on a card beside the gun
 static char  g_mapName[64] = "?";
 
 // ------------------------------------------------------------------ input injection
@@ -1614,6 +1617,11 @@ int Motion_BodyCalStatus(char lines[4][160])
     for (int i = 0; i < 4; ++i) memcpy(lines[i], g_bcal.line[i], 160);
     return g_bcal.on ? g_bcal.phase : 0;
 }
+static bool CalibDowned()                           // (down and waiting for a revive, as the buttons have it further on)
+{
+    for (const char* s = g_ctrlState; *s; ++s) if (_strnicmp(s, "incapac", 7) == 0) return true;
+    return false;
+}
 static void BodyCal_Update()
 {
     if (!g_bcal.on || g_bcal.phase == BC_DONE) return;
@@ -1776,34 +1784,81 @@ void Motion_PumpInput(void* engine, void* viewport)
         }
     }
 
+    // The right stick (the gun hand's) held in this long: the RCVR menu (below) - or the end of the calibration.
+    static const double kMenuHoldSec = 0.8;
+    static double rcDownAt = 0.0;
+    static bool rcHeld = false;
+
     // ---- calibration mode (F12): move the gun on your hand, save per weapon
+    // (v164) Every button moves the gun here, so nothing else hears them - the RCVR menu neither, whose own item was said to
+    // end it: without a keyboard (F12) there was no way out, and each try at the menu (the right stick in) turned the gun
+    // another 90 degrees. Now the right stick held in saves and ends it, as it closes the menu, and a card beside the gun
+    // says so. It ends by itself (saved) where the controllers are needed: the RCVR menu opened (numpad +), the game's
+    // menus and loading screens, being down and waiting for a revive.
     static bool f12 = false;
+    static char calFor[64] = "";                     // the gun being calibrated
+    static bool rcCal = false;                       // the right stick went in during it (not before: held from the menu)
     // Buttons already down as calibration starts - the trigger pull that picked "Calibrate held gun" in the menu, an A
     // held from it - aren't calibration input until they're let go. (Before v150 that pull was also the right trigger's
     // quick turn: every calibration from the menu began with the gun pitched 90 degrees.)
     static unsigned calHeld = 0;
     enum { CH_RTRIG = 1, CH_A = 2, CH_B = 4, CH_X = 8, CH_Y = 16, CH_RCLICK = 32, CH_LCLICK = 64 };
     bool f12now = (GetAsyncKeyState(g_cfg.calibKey) & 0x8000) != 0;
-    if ((f12now && !f12 && GameHasFocus()) || g_calibToggleReq) {   // (v163: not one typed in another program)
-        g_calibToggleReq = false;
-        g_calib = !g_calib;
+    auto calibEnd = [&](const char* how) {
+        g_calib = false; rcCal = false;
+        rcHeld = true; g_swallowBtns = true;         // (what's still held down as it ends isn't for the menu or the game)
         ReleaseAll(); g_moveX = g_moveY = 0;
+        Menu_CalibCard(false);
+        if (calFor[0]) SaveWeaponCfg(GetWeaponCfg(calFor));
+        Buzz(1, 2500, 0.06); BuzzLater(1, 0.14, 2500, 0.06);
+        Log("Weapon calibration OFF, saved (%s)", how);
+    };
+    const bool calToggle = (f12now && !f12 && GameHasFocus()) || g_calibToggleReq;   // (v163: not one typed in another program)
+    g_calibToggleReq = false;
+    if (calToggle && g_calib) calibEnd(f12now ? "F12" : "the menu item");
+    else if (calToggle && !Motion_CanCalibrate()) {
+        Buzz(1, 400, 0.02); BuzzLater(1, 0.07, 400, 0.02);
+        Log("Weapon calibration: not now - %s", g_weaponName[0] ? "the game's menu or a loading screen is up" : "no gun in your hand yet");
+    } else if (calToggle) {
+        g_calib = true; rcCal = false;
+        snprintf(calFor, sizeof(calFor), "%s", g_weaponName);
+        ReleaseAll(); g_moveX = g_moveY = 0;
+        Menu_CalibCard(true);
+        Buzz(1, 2000, 0.06);
         calHeld = (eRTrig.down ? CH_RTRIG : 0) | (eA.down ? CH_A : 0) | (eB.down ? CH_B : 0) | (eX.down ? CH_X : 0) |
                   (eY.down ? CH_Y : 0) | (eRClick.down ? CH_RCLICK : 0) | (eLClick.down ? CH_LCLICK : 0);
-        if (g_calib) Log("Weapon calibration ON for '%s' - right stick: forward/right, left stick: up / yaw, A/B: pitch, X/Y: roll; "
-                         "quick 90 deg turns: right stick click = yaw, left stick click = roll, right trigger = pitch; hold left grip + right stick = size. F12 saves.%s",
+        Log("Weapon calibration ON for '%s' - right stick: forward/right, left stick: up / yaw, A/B: pitch, X/Y: roll; "
+                         "quick 90 deg turns: right stick click = yaw, left stick click = roll, right trigger = pitch; hold left grip + right stick = size. Right stick held in, or F12, saves and ends it.%s",
                          g_weaponName, calHeld ? " (buttons held as it started wait to be let go)" : "");
-        else if (g_weaponName[0]) SaveWeaponCfg(GetWeaponCfg(g_weaponName));
     }
     f12 = f12now;
     if (g_calib) {
+        const char* why = Menu_IsOpen() ? "the RCVR menu opened" : VR_InScreenMode() ? "the game's menu or a loading screen" :
+                          CalibDowned() ? "you're down: the controllers are for the revive menu" : nullptr;
+        if (!why) {
+            if (eRClick.pressed) { rcCal = true; rcDownAt = NowSec(); }
+            if (rcCal && eRClick.down && NowSec() - rcDownAt >= kMenuHoldSec) why = "right stick held in";
+        }
+        if (why) { calibEnd(why); if (!Menu_IsOpen() && !VR_InScreenMode()) { ServiceBuzz(); return; } }
+    }
+    if (g_calib) {
+        rcHeld = true;                               // (a stick click in here is never the menu's or the headlamp's after it)
+        ServiceBuzz();
+        if (strcmp(calFor, g_weaponName) != 0) {     // (the game changed your gun: the one you'd moved is saved)
+            if (calFor[0]) SaveWeaponCfg(GetWeaponCfg(calFor));
+            snprintf(calFor, sizeof(calFor), "%s", g_weaponName);
+        }
         auto live = [](unsigned bit, bool down) { if (!down) calHeld &= ~bit; return down && !(calHeld & bit); };
         const bool bA = live(CH_A, eA.down), bB = live(CH_B, eB.down), bX = live(CH_X, eX.down), bY = live(CH_Y, eY.down);
         const bool rTrig = live(CH_RTRIG, eRTrig.down) && eRTrig.pressed;
-        const bool rClick = live(CH_RCLICK, eRClick.down) && eRClick.pressed, lClick = live(CH_LCLICK, eLClick.down) && eLClick.pressed;
+        const bool rClick = rcCal && eRClick.released;   // (as it comes back up: held in, it ends the calibration)
+        if (eRClick.released) rcCal = false;
+        const bool lClick = live(CH_LCLICK, eLClick.down) && eLClick.pressed;
         if (g_weaponName[0]) {
             WeaponCfg* w = GetWeaponCfg(g_weaponName);
             auto dz = [](float v) { return fabsf(v) < 0.2f ? 0.0f : v; };
+            if (eRClick.down) rx = ry = 0.0f;        // (a stick pressed in leans a little: the gun stays where it is)
+            if (eLClick.down) lx = ly = 0.0f;
             if (eLGrip.down) {                       // hold left grip: right stick up/down = size
                 w->base *= 1.0f + dz(ry) * 0.6f * dt;
                 if (w->base < 0.1f) w->base = 0.1f; if (w->base > 4.0f) w->base = 4.0f;
@@ -1823,9 +1878,6 @@ void Motion_PumpInput(void* engine, void* viewport)
     // ---- the RCVR menu from the controllers: the right stick (the gun hand's) held in for 0.8 s opens it, anywhere -
     // in the game, its menus or the RCVR menu itself (where it closes it again). A shorter press is the stick click's
     // own (the headlamp), sent as the stick comes back up.
-    static const double kMenuHoldSec = 0.8;
-    static double rcDownAt = 0.0;
-    static bool rcHeld = false;
     bool rcTap = false;
     if (eRClick.pressed) { rcDownAt = NowSec(); rcHeld = false; }
     if (eRClick.down && !rcHeld && NowSec() - rcDownAt >= kMenuHoldSec) {

@@ -13,13 +13,14 @@
 ID3D11Device*        VR_D3D11Device();
 ID3D11DeviceContext* VR_D3D11Context();
 vr::IVROverlay*      VR_OverlayIface();
-void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop);
+void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop, float sideDeg = 0.0f);
 void  VR_Recenter();
 bool* VR_TrackingFlag();
 void  VR_SettingsChanged();
 float* Motion_HeldWeaponScale(const char** name);
 void  Motion_SaveHeldWeapon();
 void  Motion_ToggleCalibration();
+bool  Motion_CanCalibrate();
 void  Motion_ResetHeldWeapon();
 void  Motion_ResetModuleSpots();
 void  Motion_SwallowButtons();
@@ -99,8 +100,8 @@ static Item g_items[] = {
     { IT_HEADER, "VIEW" },
     { IT_ACTION, "Restore recommended view settings", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActRecommended,
       "Both eyes, normal view at true-size zoom 1.00, head & hand scale 95, world size 100%, stereo strength 1.00, true-size angles, head tracking the right way round." },
-    { IT_FLOAT,  "Headset resolution",     "RenderScale", &g_cfg.renderScale, 0, 0, 0.25f, 1.0f, 3.0f, "%.0f %%", 100, 0, 0, 0, 0,
-      "How big the game draws each eye. 100% = the size of its window (or screen). Higher is sharper and works the graphics card harder. Applies a moment after you stop changing it (the picture blinks once): the size beside it then says 'now'. Past your headset's own resolution (rcvr.log: \"SteamVR's size\") it gets little sharper." },
+    { IT_FLOAT,  "Headset resolution",     "RenderScale", &g_cfg.renderScale, 0, 0, 0.25f, 1.0f, 5.0f, "%.0f %%", 100, 0, 0, 0, 0,
+      "How big the game draws each eye. 100% = the size of its window (or screen). Higher is sharper and works the graphics card harder. (A higher resolution in the game's own options counts too: this multiplies it.) Applies a moment after you stop changing it (the picture blinks once): the size beside it then says 'now'. Past your headset's own resolution (rcvr.log: \"SteamVR's size\") it gets little sharper." },
     { IT_FLOAT,  "World size",             "WorldSize", &g_cfg.worldSize, 0, 0, 2, 50, 200, "%.0f %%", 1, 0, 0, 0, 0,
       "How big the world feels. Above 100% you feel smaller (eyes lower and closer together), below 100% bigger." },
     { IT_FLOAT,  "Head & hand scale",      "WorldScale", &g_cfg.worldScale, 0, 0, 0.5f, 25, 160, "%.1f", 1, 0, 0, 0, 0,
@@ -252,7 +253,7 @@ static Item g_items[] = {
     { IT_FLOAT,  "Held gun size",          0, 0, 0, 0, 0.02f, 0.1f, 4.0f, "%.2f x", 1, 0, 0, 0, 0,
       "The size of just the gun you're holding (saved for that gun), against the game's own size for it; Gun size (every gun) goes on top. 'Reset held gun to defaults' gives it back its own.", Motion_HeldWeaponScale },
     { IT_ACTION, "Calibrate held gun (F12)", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActCalibrate,
-      "Closes the menu. Sticks move and turn the gun in your hand - your aim turns with it. F12 or this menu item again saves." },
+      "Closes the menu. Sticks and buttons move and turn the gun in your hand - your aim turns with it. Hold the RIGHT STICK IN for a second to save and finish (or F12). A card beside you lists the controls. 'Reset held gun to defaults' undoes it. (Left-handed: the left stick.)" },
     { IT_BOOL,   "Aim follows the gun's angle", "AimFollowsGun", 0, &g_cfg.aimFollowsGun, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "On: a gun you've turned in your hand with 'Calibrate held gun' shoots where its barrel points - shots, crosshair and scope. Off: they follow the controller, however the gun is turned (as before v150)." },
     { IT_BOOL,   "Shots straight down the barrel", "ShotsDownBarrel", 0, &g_cfg.shotsDownBarrel, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
@@ -382,6 +383,8 @@ static HFONT   g_fTitle = nullptr, g_fItem = nullptr, g_fSmall = nullptr, g_fHel
 static const int W = 1000, H = 1150, ROWH = 46, TOP = 96, HELPH = 186, ROWS = (H - TOP - HELPH - 10) / ROWH;   // (HELPH: the help
                                                                                                                  //  box at the bottom)
 static bool g_warnedInit = false;
+static bool g_card = false;               // (v164) the gun calibration's controls are showing on the menu's panel, the menu closed
+static const float kMenuWidth = 0.9f, kCardWidth = 0.6f;   // (metres)
 
 static bool Init()
 {
@@ -393,7 +396,7 @@ static bool Init()
     if (ovl->CreateOverlay("rcvr.menu", "RCVR settings", &g_menuOvl) != vr::VROverlayError_None) {
         g_menuOvl = vr::k_ulOverlayHandleInvalid; Log("Menu: could not create the overlay"); return false;
     }
-    ovl->SetOverlayWidthInMeters(g_menuOvl, 0.9f);
+    ovl->SetOverlayWidthInMeters(g_menuOvl, kMenuWidth);
     ovl->SetOverlaySortOrder(g_menuOvl, 100);
 
     D3D11_TEXTURE2D_DESC td = {};
@@ -447,6 +450,7 @@ static void ValueText(const Item& it, char* out, int n)
         break;
     case IT_ACTION:
         if (it.action == ActTracking) { bool* t = VR_TrackingFlag(); snprintf(out, n, "%s", t && *t ? "ON" : "OFF"); }
+        else if (it.action == ActCalibrate) { if (!Motion_CanCalibrate()) snprintf(out, n, "in a mission"); }
         else if (it.action == ActBodyCal) {
             if (g_cfg.bodyCalSpan > 0.5f) snprintf(out, n, g_cfg.bodyCalEye > 0.5f ? "%.2f m / %.2f m" : "%.2f m", g_cfg.bodyCalSpan, g_cfg.bodyCalEye);
             else snprintf(out, n, "not yet");
@@ -703,6 +707,7 @@ void Menu_Toggle()
     g_open = !g_open;
     vr::IVROverlay* ovl = VR_OverlayIface();
     if (g_open) {
+        g_card = false; ovl->SetOverlayWidthInMeters(g_menuOvl, kMenuWidth);   // (from the calibration's card, if it's up)
         if (g_sel <= 0 || g_sel >= g_count || g_list[g_sel].type == IT_HEADER) g_sel = 1;
         VR_PlaceOverlay(g_menuOvl, 1.1f, 0.15f);
         g_dirty = true;
@@ -720,7 +725,70 @@ void Menu_Toggle()
 }
 
 static void ActClose() { if (g_open) Menu_Toggle(); }
-static void ActCalibrate() { if (g_open) Menu_Toggle(); Motion_ToggleCalibration(); }
+static void ActCalibrate()
+{
+    if (!Motion_CanCalibrate()) return;               // (no gun yet, or on the game's menus: the row says "in a mission")
+    if (g_open) Menu_Toggle();
+    Motion_ToggleCalibration();
+}
+
+// (v164) While a gun is being calibrated (motion.cpp) the menu is closed: its panel shows the controls instead, smaller
+// and off to your free hand's side, clear of the gun - and above all how to finish.
+static void DrawCard()
+{
+    const COLORREF bg = RGB(18, 22, 28), accent = RGB(232, 160, 48), text = RGB(225, 228, 232), dim = RGB(140, 150, 160), val = RGB(120, 220, 240);
+    const bool lh = g_cfg.leftHanded;
+    const char* gunStick = lh ? "Left stick" : "Right stick"; const char* offStick = lh ? "Right stick" : "Left stick";
+    char big[128], a[96], b[96];
+    Fill(0, 0, W, H, bg);
+    Fill(0, 0, W, 8, accent);
+    Text(g_fTitle, text, 36, 26, W - 72, 60, "RCVR  MOVE THE GUN IN YOUR HAND", DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    Fill(24, 110, W - 48, 150, RGB(40, 78, 96)); Fill(24, 110, 8, 150, accent);
+    snprintf(big, sizeof(big), "HOLD THE %s STICK IN", lh ? "LEFT" : "RIGHT");
+    Text(g_fTitle, accent, 56, 122, W - 112, 64, big, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    Text(g_fItem, text, 56, 192, W - 112, 50, "for a second: saves it and gives you your buttons back", DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    int y = 300;
+    auto row = [&](const char* k, const char* v) {
+        Text(g_fItem, val, 56, y, 400, 52, k, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        Text(g_fItem, text, 460, y, W - 496, 52, v, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        y += 56;
+    };
+    row(gunStick, "forward / back, left / right");
+    row(offStick, "up / down, turn left / right");
+    row(lh ? "X / Y" : "A / B", "tilt the barrel");
+    row(lh ? "A / B" : "X / Y", "roll");
+    snprintf(a, sizeof(a), "%s grip held", lh ? "Right" : "Left"); snprintf(b, sizeof(b), "%s up / down: size", lh ? "left stick" : "right stick");
+    row(a, b);
+    y += 20;
+    Text(g_fSmall, accent, 56, y, W - 112, 40, "QUICK 90 DEGREE TURNS", DT_LEFT | DT_VCENTER | DT_SINGLELINE); y += 46;
+    snprintf(a, sizeof(a), "Click %s stick", lh ? "left" : "right"); row(a, "turn");
+    snprintf(a, sizeof(a), "Click %s stick", lh ? "right" : "left"); row(a, "roll");
+    row(lh ? "Left trigger" : "Right trigger", "tilt");
+    Fill(24, H - 190, W - 48, 2, RGB(60, 70, 80));
+    Text(g_fSmall, dim, 56, H - 176, W - 112, 160,
+         "Saved for this gun only. To undo it: RCVR menu, WEAPONS, \"Reset held gun to defaults\".\nF12 or opening the RCVR menu (numpad +) "
+         "saves and finishes too.", DT_LEFT | DT_WORDBREAK);
+    GdiFlush();
+    for (int i = 0; i < W * H; ++i) g_bits[i] |= 0xFF000000u;
+}
+void Menu_CalibCard(bool on)
+{
+    if (!on) {
+        if (!g_card) return;
+        g_card = false;
+        if (g_open) return;                           // (the menu has the panel now)
+        if (vr::IVROverlay* ovl = VR_OverlayIface()) ovl->HideOverlay(g_menuOvl);
+        return;
+    }
+    if (g_open || !Init()) return;
+    vr::IVROverlay* ovl = VR_OverlayIface();
+    if (!ovl) return;
+    g_card = true;
+    ovl->SetOverlayWidthInMeters(g_menuOvl, kCardWidth);
+    VR_PlaceOverlay(g_menuOvl, 1.0f, 0.10f, g_cfg.leftHanded ? 32.0f : -32.0f);
+    DrawCard(); Upload();
+    ovl->ShowOverlay(g_menuOvl);
+}
 
 // dy: -1 up, +1 down; dx: -1 / +1 change; select; back. repeat = how many auto-repeats so far.
 void Menu_Nav(int dy, int dx, bool select, bool back, int repeat)

@@ -86,7 +86,7 @@ void LoadConfig(const char* ini)
     if (c.viewTrim < 0.5f || c.viewTrim > 1.5f) c.viewTrim = 1.0f;
     c.renderScale        = IniFloat(ini, "RenderScale",        c.renderScale);
     if (!(c.renderScale >= 1.0f)) c.renderScale = 1.0f;      // (also catches NaN)
-    if (c.renderScale > 3.0f) c.renderScale = 3.0f;
+    if (c.renderScale > 5.0f) c.renderScale = 5.0f;          // (3 before v164)
     c.gameFov            = IniFloat(ini, "GameFOV",            c.gameFov);
     c.forceFov           = IniFloat(ini, "ForceFOV",           c.forceFov);
     c.recenterKey        = IniInt  (ini, "RecenterKey",        c.recenterKey);
@@ -1423,6 +1423,11 @@ static HRESULT STDMETHODCALLTYPE hkGetBackBuffer(IDirect3DDevice9* dev, UINT sc,
     if (out && sc == 0 && i == 0 && g_rcvrVbb.bb && dev == g_vbbDev) { g_rcvrVbb.bb->AddRef(); *out = g_rcvrVbb.bb; return D3D_OK; }
     return oGetBackBuffer(dev, sc, i, t, out);
 }
+// (v164) The setting goes to 500% (300% before: with a small window that was short of what a Quest 3's top presets ask
+// for). What the card or the game's memory can't take is stepped down from here, for this session, until the setting is
+// changed: 0.75 of the size each time - rather than no picture in the headset, or none bigger than the window's.
+static float g_vbbLimit = 100.0f;
+static float VbbScale() { float s = g_cfg.renderScale; return s > g_vbbLimit ? g_vbbLimit : s; }
 static UINT g_vbbMax = 8192;                            // the largest picture: the card's largest render target, and 8192
 static void VbbSize(float s, UINT gw, UINT gh, UINT& w, UINT& h)
 {
@@ -1474,9 +1479,14 @@ static void VbbCreate(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp)
     real->Release();
     if (FAILED(hd) || !d.Width || !d.Height) return;
     g_rcvrVbb.gw = d.Width; g_rcvrVbb.gh = d.Height;
-    const float s = g_cfg.renderScale;
-    g_vbbMade = g_vbbSeen = s;
-    g_vbbApplied = s; g_vbbMissed = false;                   // (the menu: this setting is the one in use)
+    g_vbbMade = g_vbbSeen = g_cfg.renderScale;
+    g_vbbApplied = g_cfg.renderScale; g_vbbMissed = false;   // (the menu: this setting is the one in use)
+    // without GPU frame sharing each eye goes through the game's own 2 GB of memory, three copies of it: 300% at most
+    if (g_cfg.renderScale > 3.0f && (!g_devEx || !g_cfg.gpuShare) && g_vbbLimit > 3.0f) {
+        g_vbbLimit = 3.0f;
+        Log("Headset resolution %.0f%%: 300%% used - more than that needs GPU frame sharing (GpuFrameSharing=1)", g_cfg.renderScale * 100.0f);
+    }
+    float s = VbbScale();
     if (s < 1.01f) return;                                   // 100%: the game draws into its own back buffer, as it always has
     if (!VR_Ready()) { Log("Headset resolution %.0f%%: not used - VR isn't running", s * 100.0f); return; }
     D3DCAPS9 caps = {};
@@ -1485,6 +1495,7 @@ static void VbbCreate(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp)
         if (g_vbbMax > 8192) g_vbbMax = 8192;
     }
     UINT w = 0, h = 0;
+again:
     VbbSize(s, d.Width, d.Height, w, h);
     if (w <= d.Width && h <= d.Height) return;
     const bool lockable = pp && (pp->Flags & D3DPRESENTFLAG_LOCKABLE_BACKBUFFER) && d.MultiSampleType == D3DMULTISAMPLE_NONE;
@@ -1496,10 +1507,14 @@ static void VbbCreate(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp)
                                             (pp->Flags & D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL) != 0, &ds, nullptr);
     }
     if (FAILED(hr) || !bb) {
-        Log("Headset resolution %.0f%%: a %ux%u picture couldn't be made (0x%08lX) - each eye stays at the game's own %ux%u",
-            s * 100.0f, w, h, hr, d.Width, d.Height);
         VbbRel(bb); VbbRel(ds); VbbRel(own);
-        return;
+        // (from the size it came to, not the setting: that may have been cut to the largest picture already)
+        const float next = 0.75f * fminf((float)w / (float)d.Width, (float)h / (float)d.Height);
+        Log("Headset resolution %.0f%%: a %ux%u picture couldn't be made (0x%08lX) - %s", s * 100.0f, w, h, hr,
+            next >= 1.01f ? "trying a smaller one" : "each eye stays at the game's own size");
+        if (next < 1.01f) return;
+        s = g_vbbLimit = next;
+        goto again;
     }
     dev->SetRenderTarget(0, bb);
     if (ds) dev->SetDepthStencilSurface(ds);
@@ -1509,6 +1524,19 @@ static void VbbCreate(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp)
     memset(&g_rcvrVbb.gameVp, 0, sizeof(g_rcvrVbb.gameVp)); memset(&g_rcvrVbb.setVp, 0, sizeof(g_rcvrVbb.setVp));
     Log("Headset resolution %.0f%%: the game draws each eye at %ux%u (its own back buffer, the window's picture, is %ux%u)",
         s * 100.0f, w, h, d.Width, d.Height);
+}
+// (vr.cpp) The picture was made, but what's needed to get it to the headset wasn't: one step smaller (maxScale: or that
+// many times the game's size at most), through a device reset as for a changed setting (VbbWatch).
+void RCVR_RenderTooBig(const char* why, float maxScale = 0.0f)
+{
+    if (!g_rcvrVbb.bb) return;                               // (the game's own size: nothing to take off)
+    const float now = fminf(g_rcvrVbb.sx, g_rcvrVbb.sy);
+    float to = maxScale > 0.0f ? maxScale : now * 0.75f;
+    if (to >= now - 0.01f || to >= g_vbbLimit - 0.001f) return;   // (small enough, or asked for already)
+    if (to < 1.01f) to = 1.0f;
+    g_vbbLimit = to;
+    g_vbbMade = -1.0f;                                       // (VbbWatch: made anew)
+    Log("Headset resolution: %ux%u is too big here (%s) - down to %.0f%% of the game's size", g_rcvrVbb.w, g_rcvrVbb.h, why, to * 100.0f);
 }
 // Before a frame goes to the window: the picture shrunk into the real back buffer.
 static void VbbToWindow(IDirect3DDevice9* dev)
@@ -1575,7 +1603,7 @@ static void VbbWatch()
     }
     const float s = g_cfg.renderScale;
     const double now = VR_NowMs();
-    if (s != g_vbbSeen) { g_vbbSeen = s; g_vbbSeenMs = now; return; }
+    if (s != g_vbbSeen) { g_vbbSeen = s; g_vbbSeenMs = now; g_vbbLimit = 100.0f; return; }   // (a new setting: tried afresh)
     if (s == g_vbbMade || now - g_vbbSeenMs < 700.0 || !g_vbbDev || !VR_Ready()) return;
     g_vbbMade = s;
     g_vbbMissed = false;

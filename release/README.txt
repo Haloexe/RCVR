@@ -72,7 +72,8 @@ FIRST TIME IN
   fill your headset.
 - Looks blurry? Raise "Headset resolution" in the RCVR menu (VIEW). It makes
   the game draw each eye bigger than its window: 200% is twice as wide and
-  twice as tall. Higher works the graphics card harder.
+  twice as tall. It goes up to 500% and multiplies the resolution picked in
+  the game's options. Higher works the graphics card harder.
 - Face forward and press F6 to recenter (or "Recenter view" in the RCVR
   menu). Recenter standing up if you play standing.
 - Hold the right thumbstick in for about a second to open the RCVR menu (or
@@ -97,6 +98,14 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
   Right stick click .... headlamp / night vision
   Left stick ........... move
   Left stick click ..... crouch
+  Left stick held in
+   + flick right stick . squad orders (the game's F1 to F4):
+                         up    Search & Destroy (F1)
+                         left  Form Up (F2)
+                         right Secure Position (F3)
+                         down  Recall (F4)
+                         For an order on a marked spot (a door, a sniper
+                         post), point at it and press X.
   Left trigger ......... throw a grenade (arms one you hold in that hand)
   Left grip ............ brace the gun with both hands; take a cell, a
                          grenade or an attachment from your chest
@@ -234,8 +243,10 @@ name in it - look a log over before posting it publicly.
   Before v160 "HUD size" sized it, and that starts at 55, which drew the
   visor at about half its size. "HUD size" now sizes only the flat HUD.
 - A gun sits wrong in your hand: press F12 (or "Calibrate held gun" in the
-  RCVR menu, WEAPONS), move and turn it with the sticks, and press F12 again
-  to save it for that gun. Since v150 your aim turns with it: the gun shoots
+  RCVR menu, WEAPONS), move and turn it with the sticks, then hold the right
+  stick in for a second (or press F12 again) to save it for that gun and get
+  your buttons back. "Reset held gun to defaults" undoes it. Before v164 only
+  F12 on the keyboard ended it. Since v150 your aim turns with it: the gun shoots
   where its barrel points ("Aim follows the gun's angle" in the same part of
   the menu).
 - A bolt's streak shows behind your gun as you fire: raise "Bolts out of

@@ -515,6 +515,7 @@ static bool CreateD3D11()
     return SUCCEEDED(hr);
 }
 
+void RCVR_RenderTooBig(const char* why, float maxScale = 0.0f);   // main.cpp: Headset resolution down a step
 static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
 {
     if (g_rt && g_texW == w && g_texH == h) return true;
@@ -523,10 +524,12 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
     SafeRelease(g_eyeTex[0]);
     SafeRelease(g_eyeTex[1]);
 
-    if (FAILED(dev->CreateRenderTarget(w, h, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &g_rt, nullptr)) ||
-        FAILED(dev->CreateOffscreenPlainSurface(w, h, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &g_sys, nullptr))) {
-        Log("ERROR: could not create D3D9 copy surfaces %ux%u", w, h);
+    static int errs = 0;
+    if (FAILED(dev->CreateRenderTarget(w, h, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &g_rt, nullptr))) {
+        g_rt = nullptr;
+        if (errs++ < 6) Log("ERROR: could not create D3D9 copy surfaces %ux%u", w, h);
         ReleaseD3D9Surfaces();
+        RCVR_RenderTooBig("the copy each eye is taken from couldn't be made");
         return false;
     }
 
@@ -538,7 +541,10 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     for (int e = 0; e < 2; ++e)
         if (FAILED(g_d11->CreateTexture2D(&td, nullptr, &g_eyeTex[e]))) {
-            Log("ERROR: could not create D3D11 eye texture");
+            g_eyeTex[e] = nullptr;
+            if (errs++ < 6) Log("ERROR: could not create D3D11 eye texture %ux%u", w, h);
+            ReleaseD3D9Surfaces();                       // (tried again next frame, at the smaller size asked for here)
+            RCVR_RenderTooBig("an eye's texture couldn't be made");
             return false;
         }
 
@@ -551,7 +557,7 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
         float du = fminf(g_bounds[0].uMax, 1.0f) - fmaxf(g_bounds[0].uMin, 0.0f), dv = fminf(g_bounds[0].vMax, 1.0f) - fmaxf(g_bounds[0].vMin, 0.0f);
         if (ExactOn() && g_cfg.stereoMode != 0) du = dv = 1.0f;
         UINT uw = (UINT)(fmaxf(du, 0.0f) * w + 0.5f), uh = (UINT)(fmaxf(dv, 0.0f) * h + 0.5f);
-        bool low = g_recW && uw < g_recW * 8 / 10 && g_cfg.renderScale < 2.99f;
+        bool low = g_recW && uw < g_recW * 8 / 10 && g_cfg.renderScale < 4.99f;
         Log("Each eye sees about %ux%u of the %ux%u picture (SteamVR's size for this headset: %ux%u)%s", uw, uh, w, h, g_recW, g_recH,
             low ? " - \"Headset resolution\" in the RCVR menu (VIEW) draws it bigger" : "");
     }
@@ -890,6 +896,12 @@ static bool KeyPressed(int vk)
     return edge;
 }
 
+// GPU frame sharing off, or not possible here: each eye goes through the game's own 2 GB of memory (v164: 300% at most).
+static void SysPathLimit()
+{
+    if (!g_devEx || !g_cfg.gpuShare || (g_shTried && !g_shOn))
+        RCVR_RenderTooBig("without GPU frame sharing every eye goes through the game's own memory", 3.0f);
+}
 static bool CopyBackbufferTo(IDirect3DDevice9* dev, int eye, bool opaqueAlpha)
 {
     IDirect3DSurface9* bb = nullptr;
@@ -897,8 +909,17 @@ static bool CopyBackbufferTo(IDirect3DDevice9* dev, int eye, bool opaqueAlpha)
     D3DSURFACE_DESC d;
     bb->GetDesc(&d);
 
-    bool ok = false;
-    if (EnsureResources(dev, d.Width, d.Height) &&
+    // (v164: the copy in system memory only once a frame has to go through it. It's the whole picture, in the game's own
+    // 2 GB - some 180 MB at the biggest Headset resolutions - and was always made, though GPU frame sharing never uses it.)
+    bool ok = false, res = EnsureResources(dev, d.Width, d.Height);
+    SysPathLimit();
+    if (res && !g_sys && FAILED(dev->CreateOffscreenPlainSurface(g_texW, g_texH, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &g_sys, nullptr))) {
+        g_sys = nullptr; res = false;
+        static int errs = 0;
+        if (errs++ < 6) Log("ERROR: no memory for the system-memory copy of the picture (%ux%u)", g_texW, g_texH);
+        RCVR_RenderTooBig("there's no memory for its copy");
+    }
+    if (res &&
         SUCCEEDED(dev->StretchRect(bb, nullptr, g_rt, nullptr, D3DTEXF_NONE)) &&   // resolves MSAA / converts format
         SUCCEEDED(dev->GetRenderTargetData(g_rt, g_sys))) {
         D3DLOCKED_RECT lr;
@@ -988,7 +1009,7 @@ ID3D11DeviceContext* VR_D3D11Context() { return g_ctx; }
 vr::IVROverlay*      VR_OverlayIface() { return g_active ? g_ovl : nullptr; }
 bool* VR_TrackingFlag() { return &g_tracking; }
 void  VR_Recenter() { g_recenterPending = true; g_placeScreen = true; }
-void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop)
+void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop, float sideDeg)   // sideDeg: to your right (-: left)
 {
     vr::TrackedDevicePose_t pose;
     g_hmd->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseSeated, 0.0f, &pose, 1);
@@ -999,6 +1020,10 @@ void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop)
         float len = sqrtf(x * x + z * z);
         if (len > 0.1f) { fx = x / len; fz = z / len; }
         px = m[0][3]; py = m[1][3]; pz = m[2][3];
+    }
+    if (sideDeg != 0.0f) {                               // (y up, -z forward: forward (fx, fz)'s right is (-fz, fx))
+        const float c = cosf(sideDeg * kPi / 180.0f), s = sinf(sideDeg * kPi / 180.0f), x = fx * c - fz * s, z = fz * c + fx * s;
+        fx = x; fz = z;
     }
     float Zx = -fx, Zz = -fz, Xx = Zz, Xz = -Zx;
     vr::HmdMatrix34_t t = {{
@@ -2067,6 +2092,7 @@ static bool CaptureGPU(IDirect3DDevice9* dev, int eye, bool viaThread, bool defe
 static bool CaptureTimed(IDirect3DDevice9* dev, int eye, bool opaque);
 static bool CaptureEyeMT(IDirect3DDevice9* dev, int eye)
 {
+    SysPathLimit();
     if (g_sysLocked[eye]) MT_Sync();                 // (still being read: normally done at the start of the frame)
     if (g_rt && !g_sysE[eye] &&
         FAILED(dev->CreateOffscreenPlainSurface(g_texW, g_texH, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &g_sysE[eye], nullptr))) {
