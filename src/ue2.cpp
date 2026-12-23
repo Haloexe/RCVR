@@ -4476,6 +4476,30 @@ int UE2_MenuMouseOwn(float x, float y)
     return r;
 }
 
+// (v159) The game's menus press a held button again and again: AMenuBase's mouse-down arms MouseRepeatDelayCurrent with
+// MouseRepeatDelayInitial, and its tick, as that runs out, presses the widget under the mouse again and re-arms it with
+// MouseRepeatDelaySubsequent - until the mouse button is let go, the focus moves or the menu changes (XInterface). Made
+// for a mouse held on a scroll arrow. The laser holds the game's button as long as the trigger is held, and a trigger is
+// held longer than a mouse click: a save slot was saved ten times in a row. While the laser holds the button, the menu
+// with the focus is kept with no repeat waiting (MouseRepeatDelayCurrent 0): one pull, one press. A slider still drags
+// (that's the mouse moving with the button down, not the repeat). True when a repeat was waiting and was taken away.
+bool UE2_MenuNoRepeat()
+{
+    static int off = -2;
+    if (off == -2) {
+        off = UE2_PropOffsetIn("MenuBase", "MouseRepeatDelayCurrent");
+        if (off < 0x28 || off > 0x2000) { off = -1; Log("Menus' mouse: MenuBase.MouseRepeatDelayCurrent not found - a held trigger may press a menu's button again"); }
+    }
+    MenuMouseReady();                                          // (MenuBase found, once - as when the laser takes the mouse)
+    if (off < 0 || !g_clsMenuBase) return false;
+    void* m = g_focusMenu;
+    if (GetTickCount() - g_focusMenuTick > 300 || MenuGone(m)) return false;
+    float* cur = (float*)((uint8_t*)m + off);
+    if (*cur == 0.0f) return false;
+    *cur = 0.0f;
+    return true;
+}
+
 // Just before the menu with the focus draws (DrawMenu): where its canvas starts on the picture and its size are noted -
 // its MouseX / MouseY count from that start, the laser's dot is on the picture - and while the laser has the game's
 // mouse, its MouseX / MouseY are put under the dot, so its arrow is drawn there and a click lands there. The game moves

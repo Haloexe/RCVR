@@ -256,6 +256,9 @@ name in it - look a log over before posting it publicly.
   line says why; Alt+Tab to the game, or click it on the desktop.
 - Opening the weapon spawner (the - key) also shrinks the HUD: update to
   v158. It sets the game's own ShrinkHUD on that key aside while it runs.
+- A menu button acts several times (the game saved again and again): update
+  to v159. Each pull of the trigger now presses a button once, however long
+  you hold it.
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.

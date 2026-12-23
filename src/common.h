@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v158"
+#define RCVR_VERSION "v159"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -464,6 +464,7 @@ unsigned Motion_MenuKeysSent();        // motion.cpp: how many times the stick h
 enum { MM_MENU = 1, MM_HOVER = 2, MM_SHOWN = 4, MM_SOURCE = 8, MM_NOARROW = 16, MM_BUSY = 32 };
 int   UE2_MenuMouseOwn(float x, float y);
 void  UE2_MenuMouseRelease();
+bool  UE2_MenuNoRepeat();                       // (v159) the focused menu's repeat of a held button taken away (laser held down)
 void  Motion_LaserTick(int hand, unsigned short us);   // ...a tick in that hand
 HWND  RCVR_GameWindow();               // main.cpp: the window the game draws into
 void  Menu_ToggleWeapons();
