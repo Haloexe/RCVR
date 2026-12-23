@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v164"
+#define RCVR_VERSION "v166"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -93,6 +93,9 @@ struct Config {
                                        // many degrees (84 = its own size, 0 = its own size). Before v160 HudFov sized it too: at
                                        // 55 the whole visor came out at about half its size, its rim round the middle of the view
     float hudUp              = 0.0f;   // degrees the fitted HUD is raised (+) or lowered (-)
+    bool  hud3D              = false;  // the HUD and the game's 3D visor at a distance of their own: each eye its own view (off: both eyes alike)
+    float hudDistance        = 0.6f;   // ...metres off the HUD's readouts show
+    float helmetDistance     = 0.15f;  // ...and the 3D visor's own frame
     float hudWidth           = 100.0f; // % of the HUD's own width: less pulls its left and right sides in towards the middle
     bool  hands              = true;   // draw gloves on both controllers
     bool  showBody           = false;  // experimental: your whole commando body under you (head hidden; arms into your gloves)
@@ -134,6 +137,17 @@ struct Config {
     bool  ammoCounter        = true;
     bool  actionAnims        = false;  // the game's first-person arms doing an action (squad orders, hacking, charges, bacta)
                                        // (off: hidden - your own hands and body stay)
+    bool  handSignals        = false;  // squad orders by hand signal: hold the off hand's Y and sign; Y twice = Secure
+                                       // Position; Y + B = pause (off: Y is the pause menu, as before)
+    float signPushSpeed      = 0.9f;   // ...Search & Destroy (two pushes forward): each at least this fast (m/s)
+    float signPushCm         = 7.0f;   // ...and at least this far (cm)
+    float signDropCm         = 18.0f;  // ...Form Up: the hand lowered at least this far (cm)...
+    float signHighCm         = 25.0f;  // ...from no lower than this far below your eyes (cm)
+    float signCircleDeg      = 270.0f; // ...Recall: a level circle (a lasso), at least this many degrees round, either way
+    float signDoubleTapSec   = 0.4f;   // ...Secure Position: Y's second tap within this long of the first (s)
+    bool  signDump           = false;  // ...each sign's hand path written to rcvr_signs.csv (for tuning; a new file each run)
+    bool  orderKeepsGun      = true;   // squad orders from RCVR (signs, sticks, X on a squad marker) skip the game's
+                                       // hand-signal animation, which puts the gun away for 1.5 s (off: as the game does it)
     bool  turrets            = true;   // turrets in VR: the gun drawn, taken in your hands and turned by them; your seat fixed
     float turretSpeed        = 1.5f;   // ...how fast it can follow your hands, x the game's own turning speed (0.25 - 4)
     bool  turretBody         = false;  // ...the full body drawn while you stand at one (off: only your gloves; never sitting)
@@ -215,6 +229,8 @@ struct Config {
     float scavGrabRadius     = 0.25f;  // metres: how close a hand must be to the droid on your face to take it
     float scavThrowSpeed     = 1.5f;   // m/s hand speed as you let go that counts as a throw (slower: it's dropped)
     float scavThrowScale     = 2.0f;   // throw speed = hand speed x this
+    bool  sgPumpLock         = false;  // the shotgun's pump stays locked while there's a live shell in the chamber
+    float flickerLights      = 30.0f;  // lamps the game flickers: how far their light swings, percent (slowly, the same for both eyes)
     bool  scope              = true;   // DC-17m sniper: put your eye to the scope for a live magnified view through it
     bool  animatedGuns       = true;   // elite beam: hold its first-person model, animated as in the game (no arms)
     float scopeEyeDist       = 0.30f;  // metres: the view comes on when an eye is this close behind the eyepiece
@@ -531,7 +547,7 @@ void  NightVision_OnDeviceReset();
 void  NightVision_NoteOverlay();                       // an overlay actor drawn (your gun, the body): for the log
 bool  NightVision_Wanted();                           // the game's in its low-light mode (and RCVR's night vision is on)
 bool  NightVision_FrameFxWork();                      // the game's frame effects draw its view off-screen (seen lately)
-void  VR_HudEyeMap(float c[4]);                       // vr.cpp: the helmet HUD's canvas in this eye (NDC: c0 x + c2, c1 y + c3)
+void  VR_HudEyeMap(float c[4], bool atDistance = false);                       // vr.cpp: the helmet HUD's canvas in this eye (NDC: c0 x + c2, c1 y + c3)
 void  Scope_DrawLens(IDirect3DDevice9* dev, const float eye[3]);   // inside Hands_Draw: world, view, projection set
 void  Scope_OnDeviceReset();
 

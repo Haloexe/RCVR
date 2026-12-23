@@ -107,12 +107,23 @@ struct Package {
         for (int i = 0; i < ic && r.ok; ++i) {
             Imp m; m.clsPkg = r.idx(); m.clsName = r.idx(); m.pkg = r.i32(); m.name = r.idx(); imps.push_back(m);
         }
-        r.p = (size_t)eo;
+        if (!r.ok) return false;
+        // The export table, in the layout of its version - or, if that doesn't read (v165: a package a mod's tools wrote),
+        // in one of the others this game's packages come in.
+        for (int k = 0; k < 4; ++k) {
+            const bool extra = (ver >= 159) != ((k & 1) != 0), wide = (ver >= 151) != ((k & 2) != 0);
+            if (ReadExports(Rd(d, n, (size_t)eo), ec, extra, wide)) return true;
+        }
+        return false;
+    }
+    bool ReadExports(Rd r, int ec, bool extra, bool wide)
+    {
+        exps.clear();
         for (int i = 0; i < ec && r.ok; ++i) {
             Exp e; e.cls = r.idx(); e.super = r.idx(); e.pkg = r.i32();
-            if (ver >= 159) r.idx();                          // (this game's newest packages: one more index here)
+            if (extra) r.idx();                               // (this game's newest packages: one more index here)
             e.name = r.idx(); e.flags = r.u32();
-            if (ver >= 151) { e.size = r.i32(); e.off = r.i32(); }
+            if (wide) { e.size = r.i32(); e.off = r.i32(); }
             else { e.size = r.idx(); e.off = e.size > 0 ? r.idx() : 0; }
             if (e.name < 0 || e.name >= (int)names.size() || e.size < 0 || e.off < 0 || (long long)e.off + e.size > size) return false;
             exps.push_back(e);
@@ -138,15 +149,26 @@ struct Package {
         fclose(f);
         return ok;
     }
+    static bool SameNoCase(const std::string& a, const char* b)
+    {
+        size_t i = 0;
+        for (; i < a.size() && b[i]; ++i) {
+            const int x = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i], y = b[i] >= 'A' && b[i] <= 'Z' ? b[i] + 32 : b[i];
+            if (x != y) return false;
+        }
+        return i == a.size() && !b[i];
+    }
     const Exp* Find(const char* name, const char* cls, const char* outer = nullptr) const
     {
         for (const Exp& e : exps)
             if (Name(e.name) == name && ClassOf(e) == cls && (!outer || OuterOf(e) == outer)) return &e;
+        for (const Exp& e : exps)                             // (the engine's names have no case; a mod's may be typed otherwise,
+            if (SameNoCase(Name(e.name), name) && SameNoCase(ClassOf(e), cls)) return &e;   //  its groups named otherwise)
         return nullptr;
     }
     bool Read(const Exp& e, std::vector<uint8_t>& out) const
     {
-        if (e.size <= 0 || e.size > 64 * 1024 * 1024) return false;
+        if (e.size <= 0 || e.size > 128 * 1024 * 1024) return false;
         FILE* f = fopen(path.c_str(), "rb");
         if (!f) return false;
         out.resize((size_t)e.size);
@@ -574,7 +596,31 @@ bool DecodeTex(int fmt, int w, int h, const uint8_t* s, size_t n, Image& img)
         }
     return true;
 }
-bool ReadTexture(const Package& k, const char* group, const char* name, Image& img)
+Image PilLanczos(const Image& src, int x0, int y0, int w, int h, int dw, int dh);
+// The texture at the size RCVR's recipes were made for (rw x rh), whatever size it has in this copy of the game (v165): a
+// texture pack (the SWRC Remaster, for one) has the same picture two or more times bigger, and it used to be turned down
+// for its size - the glove with it, and the body's own hands. A smaller mip of it that's the right size is taken as it is;
+// otherwise the smallest one that's no smaller is shrunk. rw = 0: as it comes, but no bigger than it needs to be
+// (kFreeTex). A texture of the game's own size is read as it always was, to the pixel.
+const int kFreeTex = 1024;
+Image Resized(Image& src, int dw, int dh)
+{
+    while (src.w >= dw * 4 && src.h >= dh * 4 && !(src.w & 1) && !(src.h & 1)) {   // a big one: halved in place first (memory)
+        const int w = src.w / 2, h = src.h / 2;
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) for (int c = 0; c < 4; ++c)
+            src.px[((size_t)y * w + x) * 4 + c] = (uint8_t)((src.at(x * 2, y * 2)[c] + src.at(x * 2 + 1, y * 2)[c] +
+                                                            src.at(x * 2, y * 2 + 1)[c] + src.at(x * 2 + 1, y * 2 + 1)[c] + 2) / 4);
+        src.w = w; src.h = h;                                 // (written behind what's still to be read: in order)
+    }
+    src.px.resize((size_t)src.w * src.h * 4);
+    Image a = src;                                            // (PilLanczos has no alpha: a second pass for it)
+    for (size_t i = 0; i + 3 < a.px.size(); i += 4) a.px[i] = a.px[i + 3];
+    Image out = PilLanczos(src, 0, 0, src.w, src.h, dw, dh);
+    const Image al = PilLanczos(a, 0, 0, a.w, a.h, dw, dh);
+    for (size_t i = 0; i + 3 < out.px.size(); i += 4) out.px[i + 3] = al.px[i];
+    return out;
+}
+bool ReadTexture(const Package& k, const char* group, const char* name, Image& img, int rw = 0, int rh = 0)
 {
     const Package::Exp* e = k.Find(name, "Texture", group);
     std::vector<uint8_t> b;
@@ -584,14 +630,31 @@ bool ReadTexture(const Package& k, const char* group, const char* name, Image& i
     if (!k.SkipProps(r, &fmt)) return false;
     int mips = r.count(16);
     if (mips < 1) return false;
-    if (k.ver >= 63) r.i32();                                 // (the lazy array's end)
-    int n = r.count(64 * 1024 * 1024);
-    if (!r.need((size_t)n)) return false;
-    const uint8_t* data = r.d + r.p; r.p += (size_t)n;
-    int w = r.i32(), h = r.i32();
-    if (!r.ok || w <= 0 || h <= 0 || w > 4096 || h > 4096 || !DecodeTex(fmt, w, h, data, (size_t)n, img)) {
-        ALOG("Game art: texture %s.%s couldn't be decoded (format %d)", group, name, fmt); return false;
+    const uint8_t* data = nullptr; int n = 0, w = 0, h = 0, w0 = 0, h0 = 0;
+    for (int m = 0; m < mips; ++m) {
+        if (k.ver >= 63) r.i32();                             // (the lazy array's end)
+        const int cn = r.count(128 * 1024 * 1024);
+        if (!r.need((size_t)cn)) break;
+        const uint8_t* cd = r.d + r.p; r.p += (size_t)cn;
+        const int cw = r.i32(), ch = r.i32();
+        r.skip(2);                                            // (their logarithms)
+        if (m == 0) {
+            if (cw <= 0 || ch <= 0 || cw > 16384 || ch > 16384) break;
+            w0 = cw; h0 = ch;
+        } else {
+            // the next one: half the size, and still no smaller than wanted (else the last one it is)
+            if (!r.ok || cn <= 0 || cw != (w > 1 ? w / 2 : 1) || ch != (h > 1 ? h / 2 : 1)) break;
+            if (cw < (rw ? rw : kFreeTex) || ch < (rh ? rh : kFreeTex)) break;
+        }
+        data = cd; n = cn; w = cw; h = ch;
+        if (rw ? (w == rw && h == rh) : (w <= kFreeTex && h <= kFreeTex)) break;
     }
+    if (!data || w > 4096 || h > 4096 || !DecodeTex(fmt, w, h, data, (size_t)n, img)) {
+        ALOG("Game art: texture %s.%s couldn't be decoded (%dx%d, format %d)", group, name, w0, h0, fmt); return false;
+    }
+    if (rw && (w != rw || h != rh)) img = Resized(img, rw, rh);
+    if (rw && (w0 != rw || h0 != rh))
+        ALOG("Game art: texture %s.%s is %dx%d here (the game's own is %dx%d: a texture pack?) - used at the game's size", group, name, w0, h0, rw, rh);
     return true;
 }
 inline unsigned int ARGB(int r, int g, int b, int a) { return ((unsigned)a << 24) | ((unsigned)r << 16) | ((unsigned)g << 8) | (unsigned)b; }
@@ -844,7 +907,7 @@ bool MakeGlove(const Package& tex, const SkelMesh& m, const HandPoses& hp, Art& 
     for (int i = 0; i < kKnifeIdx; ++i) a.knifeIndex[i] = (unsigned short)kn.index[i];
     // the texture (its alpha as the game's)
     Image img;
-    if (!ReadTexture(tex, "HudArms", "HudArms", img) || img.w != kHandTexW || img.h != kHandTexH) return false;
+    if (!ReadTexture(tex, "HudArms", "HudArms", img, kHandTexW, kHandTexH)) return false;
     for (int i = 0; i < kHandTexW * kHandTexH; ++i) { const uint8_t* c = &img.px[(size_t)i * 4]; a.handTex[i] = ARGB(c[0], c[1], c[2], c[3]); }
     return true;
 }
@@ -901,8 +964,9 @@ const BodyFit kBodyFit[kNumGripMeshes] = {
 };
 bool MakeGrips(const Package& anim, const HandPoses& hp, Art& a)
 {
-    int nv = 0, ni = 0;
-    for (int g = 0; g < kNumGripMeshes; ++g) {
+    // (v165: each gun on its own - one a mod has changed leaves that gun the plain glove round it, not all of them)
+    int nv = 0, ni = 0, made = 0;
+    auto grip = [&](int g) -> bool {
         const GripRecipe& rc = kGrips[g];
         SkelMesh m;
         if (!ReadSkelMesh(anim, rc.mesh, m)) return false;
@@ -967,8 +1031,13 @@ bool MakeGrips(const Package& anim, const HandPoses& hp, Art& a)
         }
         for (int i = 0; i < rc.ni; ++i) a.gripIndex[ni + i] = (unsigned short)b.index[i];
         nv += rc.nv; ni += rc.ni;
+        return true;
+    };
+    for (int g = 0; g < kNumGripMeshes; ++g) {
+        a.grip[g].v = nullptr; a.grip[g].nv = 0; a.grip[g].idx = nullptr; a.grip[g].ni = 0;
+        if (grip(g)) ++made;
     }
-    return true;
+    return made > 0;
 }
 
 // ---- the clone guns' ammo counter panels (each gun's first-person model's own, by material), a little off the gun
@@ -986,8 +1055,8 @@ const DispRecipe kDisps[4] = {
 };
 bool MakeDisplays(const Package& anim, const Package& tex, Art& a)
 {
-    int nv = 0;
-    for (int d = 0; d < 4; ++d) {
+    int nv = 0, made = 0;
+    auto disp = [&](int d) -> bool {
         const DispRecipe& rc = kDisps[d];
         SkelMesh m;
         if (!ReadSkelMesh(anim, rc.mesh, m)) return false;
@@ -1008,11 +1077,18 @@ bool MakeDisplays(const Package& anim, const Package& tex, Art& a)
                 o.u = w.u; o.v = w.v; o.ch = ch;
             }
         }
-        if (nv - start != rc.n) { ALOG("Game art: %s's counter came out with %d corners (not %d)", rc.mesh, nv - start, rc.n); return false; }
+        if (nv - start != rc.n) { ALOG("Game art: %s's counter came out with %d corners (not %d)", rc.mesh, nv - start, rc.n); nv = start; return false; }
         a.gunDisp[d].v = &a.dispVert[start]; a.gunDisp[d].n = rc.n;
+        return true;
+    };
+    for (int d = 0; d < 4; ++d) {                             // (v165: each gun on its own)
+        a.gunDisp[d].v = nullptr; a.gunDisp[d].n = 0;
+        const int was = nv;
+        if (disp(d)) ++made; else nv = was;
     }
+    if (!made) return false;
     Image img;
-    if (!ReadTexture(tex, "HudArmsDC17m", "DC17mAmmo", img) || img.w != kAmmoTexW || img.h != kAmmoTexH) return false;
+    if (!ReadTexture(tex, "HudArmsDC17m", "DC17mAmmo", img, kAmmoTexW, kAmmoTexH)) return false;
     for (int i = 0; i < kAmmoTexW * kAmmoTexH; ++i) {
         const uint8_t* c = &img.px[(size_t)i * 4]; int al = c[3];
         a.ammoTex[i] = ARGB((c[0] * al + 127) / 255, (c[1] * al + 127) / 255, (c[2] * al + 127) / 255, al);
@@ -1026,8 +1102,8 @@ bool MakeCells(const Package& anim, const Package& tex, Art& a)
 {
     const char* meshes[2] = { "HudArmsDC17m", "HudArmsSniper" };
     const int counts[2] = { 336, 600 };
-    int nv = 0;
-    for (int c = 0; c < 2; ++c) {
+    int nv = 0, made = 0;
+    auto cell = [&](int c) -> bool {
         SkelMesh m;
         if (!ReadSkelMesh(anim, meshes[c], m)) return false;
         std::vector<Xf> B = BindPose(m);
@@ -1045,12 +1121,13 @@ bool MakeCells(const Package& anim, const Package& tex, Art& a)
                 P.push_back(InFrame(B[at], m.points[w.point]) - bone); UV.push_back(w.u); UV.push_back(w.v);
             }
         }
-        if ((int)P.size() != counts[c] || nv + counts[c] > (int)(sizeof(a.magVert) / sizeof(a.magVert[0]))) {
-            ALOG("Game art: %s's cell came out with %d corners (not %d)", meshes[c], (int)P.size(), counts[c]); return false;
-        }
+        const int cnt = (int)P.size();                        // (v165: a mod's own model of it, if it's one that can be drawn)
+        if (cnt != counts[c]) ALOG("Game art: %s's cell came out with %d corners (the game's own has %d: a mod's model?)%s", meshes[c], cnt, counts[c],
+                                   cnt >= 36 && cnt <= 1500 ? " - used as it is" : "");
+        if ((cnt != counts[c] && (cnt < 36 || cnt > 1500)) || nv + cnt > (int)(sizeof(a.magVert) / sizeof(a.magVert[0]))) return false;
         std::vector<V3> N; FlatNormals(P, N, true);
         MagMesh& mm = a.magMesh[c];
-        mm.v = &a.magVert[nv]; mm.n = counts[c]; Put3(mm.bone, bone);
+        mm.v = &a.magVert[nv]; mm.n = cnt; Put3(mm.bone, bone);
         V3 lo = P[0], hi = P[0];
         for (size_t i = 0; i < P.size(); ++i) {
             MagVert& o = a.magVert[nv + i];
@@ -1059,8 +1136,11 @@ bool MakeCells(const Package& anim, const Package& tex, Art& a)
             hi = v3(std::max(hi.x, P[i].x), std::max(hi.y, P[i].y), std::max(hi.z, P[i].z));
         }
         Put3(mm.lo, lo); Put3(mm.hi, hi);
-        nv += counts[c];
-    }
+        nv += cnt;
+        return true;
+    };
+    for (int c = 0; c < 2; ++c) { a.magMesh[c] = MagMesh(); if (cell(c)) ++made; }
+    if (!made) return false;
     Image img;
     if (!ReadTexture(tex, "HudArmsDC17m", "DC17m_Base", img)) return false;
     Image s = PilLanczos(img, 0, 0, img.w, img.h, kMagTexW, kMagTexH);
@@ -1086,7 +1166,7 @@ bool MakeRound(const Package& sm, const Package& pick, Art& a)
         Put3(o.p, P[i]); Put3(o.n, N[i]); o.u = s.uv[src[i] * 2]; o.v = s.uv[src[i] * 2 + 1];
     }
     Image img;
-    if (!ReadTexture(pick, "ClonePickups", "AntiArmorBox", img) || img.w != kRoundTexW || img.h != kRoundTexH) return false;
+    if (!ReadTexture(pick, "ClonePickups", "AntiArmorBox", img, kRoundTexW, kRoundTexH)) return false;
     for (int i = 0; i < kRoundTexW * kRoundTexH; ++i) { const uint8_t* c = &img.px[(size_t)i * 4]; a.roundTex[i] = ARGB(c[0], c[1], c[2], 255); }
     return true;
 }
@@ -1149,9 +1229,11 @@ bool MakeTrMags(const Package& anim, const Package& tex, const Package& sm, Art&
         return true;
     };
     a.trMag[1].v = nullptr; a.trMag[1].n = 0; a.trMag[1].tex = nullptr; a.trMag[1].tw = a.trMag[1].th = 0;   // (the SMG's clip: the game's own model)
+    for (int i = 0; i < kNumTrMagMesh; ++i) a.trMag[i] = TrMagMesh();
+    int made = 0;                                             // (v165: each on its own)
     // the heavy repeater: its box and its belt of rounds (the bones Clip, bullets, bullets2), smooth-shaded; atlas
     // 256 x 128: the box's corner of the gun's texture, and the belt's texture spread out round its seam
-    {
+    auto rifle = [&]() -> bool {
         static const char* const bones[] = { "Clip", "bullets", "bullets2", nullptr };
         static const double M[9] = { 1.002649841242085, 0.002154388297379806, 0.002287360223497231, -0.0021623748031066588, 1.0026463097945104,
                                      0.003504160265654204, -0.002279811601605278, -0.0035090760921668465, 1.0026460324524034 };
@@ -1161,8 +1243,7 @@ bool MakeTrMags(const Package& anim, const Package& tex, const Package& sm, Art&
         std::vector<V3> P, N; std::vector<float> UV;
         if (!TrFromSkel(anim, "HudArmsTranRifle", bones, "Clip", M, t, maps, 2, cos(50.0 * 3.14159265358979323846 / 180.0), true, P, N, UV)) return false;
         Image gun, belt;
-        if (!ReadTexture(tex, "HudArmsTrandoshanRifle", "HudArmsTrandoshanRifle", gun) || !ReadTexture(tex, "HudArmsTrandoshanRifle", "HudArmsTrandoBullets", belt)) return false;
-        if (gun.w < 192 || gun.h < 408) return false;
+        if (!ReadTexture(tex, "HudArmsTrandoshanRifle", "HudArmsTrandoshanRifle", gun, 512, 512) || !ReadTexture(tex, "HudArmsTrandoshanRifle", "HudArmsTrandoBullets", belt)) return false;
         unsigned int* px = a.trRifleTex;
         for (int y = 0; y < 128; ++y) for (int x = 0; x < 128; ++x) { const uint8_t* c = gun.at(64 + x, 280 + y); px[y * 256 + x] = ARGB(c[0], c[1], c[2], 255); }
         for (int y = 0; y < 128; ++y)
@@ -1177,11 +1258,12 @@ bool MakeTrMags(const Package& anim, const Package& tex, const Package& sm, Art&
                 for (int c = 0; c < 3; ++c) o[c] = (int)floor((c00[c] * (1 - fx) + c01[c] * fx) * (1 - fy) + (c10[c] * (1 - fx) + c11[c] * fx) * fy);
                 px[y * 256 + 128 + x] = ARGB(o[0], o[1], o[2], 255);
             }
-        if (!store(0, P, N, UV, 444, a.trRifleTex, 256, 128)) return false;
-    }
+        return store(0, P, N, UV, 444, a.trRifleTex, 256, 128);
+    };
+    if (rifle()) ++made;
     // the shotgun's shell: the game's own (weapons.usx TrandoshanShotgunShell), at the third-person model's size,
     // flat-shaded; atlas 128 x 128: its corner of the shotgun's texture
-    {
+    auto shell = [&]() -> bool {
         StaticMesh s;
         if (!ReadStaticMesh(sm, "TrandoshanShotgunShell", s)) return false;
         std::vector<V3> P, N; std::vector<float> UV;
@@ -1193,14 +1275,15 @@ bool MakeTrMags(const Package& anim, const Package& tex, const Package& sm, Art&
             }
         FlatNormals(P, N);
         Image gun;
-        if (!ReadTexture(tex, "HudArmsShotgun", "HudArmsShotgun", gun) || gun.w < 425 || gun.h < 103) return false;
+        if (!ReadTexture(tex, "HudArmsShotgun", "HudArmsShotgun", gun, 512, 512)) return false;
         Fill(a.trShellTex, 128 * 128);
         Paste(a.trShellTex, 128, PilLanczos(gun, 307, 0, 118, 103, 128, 111), 0, 0);
-        if (!store(2, P, N, UV, 60, a.trShellTex, 128, 128)) return false;
-    }
+        return store(2, P, N, UV, 60, a.trShellTex, 128, 128);
+    };
+    if (shell()) ++made;
     // the concussion rifle's cell: the first-person model's (its 'piston' bone), turned and sized to the third-person
     // model's; atlas 128 x 256: its strip of the gun's texture
-    {
+    auto conc = [&]() -> bool {
         static const char* const bones[] = { "piston", nullptr };
         static const double M[9] = { 0.9983652903793546, -4.517742839061897e-08, -0.01742548969470488, 4.144198924554686e-08, 0.9985173512389782,
                                      -2.1441018784838615e-07, 0.017425489694714184, 2.136543168781583e-07, 0.9983652903793324 };
@@ -1210,12 +1293,13 @@ bool MakeTrMags(const Package& anim, const Package& tex, const Package& sm, Art&
         std::vector<V3> P, N; std::vector<float> UV;
         if (!TrFromSkel(anim, "HudArmsConc", bones, "piston", M, t, maps, 1, 0.5, false, P, N, UV)) return false;
         Image gun;
-        if (!ReadTexture(tex, "HudArmsConc", "HudArmsConc", gun) || gun.w < 512 || gun.h < 506) return false;
+        if (!ReadTexture(tex, "HudArmsConc", "HudArmsConc", gun, 512, 512)) return false;
         Fill(a.trCellTex, 128 * 256);
         Paste(a.trCellTex, 128, PilLanczos(gun, 386, 164, 126, 342, 94, 256), 0, 0);
-        if (!store(3, P, N, UV, 432, a.trCellTex, 128, 256)) return false;
-    }
-    return true;
+        return store(3, P, N, UV, 432, a.trCellTex, 128, 256);
+    };
+    if (conc()) ++made;
+    return made > 0;
 }
 
 // ---- the gun models' parts (main.cpp ModulePoint): which of each third-person model's vertices make a part that RCVR
@@ -1281,9 +1365,11 @@ bool MakeParts(const Package& sm, Art& a)
     StaticMesh blaster;
     if (!ReadStaticMesh(sm, "DC17mBlaster", blaster) || blaster.sec.size() < 2) return false;
     std::map<std::string, StaticMesh> models;
-    int used = 0;
+    int used = 0, made = 0;
     const int cap = (int)(sizeof(a.partPt) / sizeof(a.partPt[0]));
-    for (int pi = 0; pi < PART_N; ++pi) {
+    // (v165: each part on its own. One a mod's model hasn't got the way the game's has used to take every other one with
+    // it: no attachments on your chest because the bowcaster was changed.)
+    auto part = [&](int pi) -> bool {
         const PartRecipe& rc = kParts[pi];
         if (!models.count(rc.mesh)) { StaticMesh s; if (!ReadStaticMesh(sm, rc.mesh, s)) return false; models[rc.mesh] = s; }
         const StaticMesh& s = models[rc.mesh];
@@ -1323,17 +1409,33 @@ bool MakeParts(const Package& sm, Art& a)
             for (size_t sc = 0; sc < s.sec.size(); ++sc)
                 for (int i = 0; i < s.sec[sc].nTris * 3; ++i) { V3 q = s.pos[s.idx[s.sec[sc].first + i]]; if (inBox(q)) { add(q); grow(q); } }
         }
-        if ((int)pts.size() != rc.n || used + rc.n > cap) { ALOG("Game art: part %d of %s came out with %d points (not %d)", pi, rc.mesh, (int)pts.size(), rc.n); return false; }
+        const int cnt = (int)pts.size();
+        bool fits = cnt == rc.n;
+        if (!fits) {
+            // A mod's model. The DC-17m's attachments are told from what the blaster hasn't got, which holds for another
+            // model of them too - as long as that's an attachment, not the whole gun come out different: some of the model,
+            // and not from end to end. The other parts are boxes measured on the game's own models: those guns stay whole.
+            V3 mlo = v3(1e30, 1e30, 1e30), mhi = v3(-1e30, -1e30, -1e30);
+            for (const V3& p : s.pos) { mlo.x = std::min(mlo.x, p.x); mhi.x = std::max(mhi.x, p.x); }
+            std::vector<V3> all;
+            for (const V3& p : s.pos) if (!NearAny(p, all, 1e-4)) all.push_back(p);
+            fits = round2 && cnt >= 8 && cnt * 4 <= (int)all.size() * 3 && hi.x - lo.x <= 0.85 * (mhi.x - mlo.x);
+            ALOG("Game art: part %d of %s came out with %d points (the game's own has %d: a mod's model?)%s", pi, rc.mesh, cnt, rc.n,
+                 fits ? " - used as it is" : " - that gun is drawn whole");
+        }
+        if (!fits || used + cnt > cap) return false;
         PartPts& o = a.part[pi];
-        for (int i = 0; i < rc.n; ++i) Put3(a.partPt[used + i], pts[i]);
-        o.p = &a.partPt[used]; o.n = rc.n; used += rc.n;
+        for (int i = 0; i < cnt; ++i) Put3(a.partPt[used + i], pts[i]);
+        o.p = &a.partPt[used]; o.n = cnt; used += cnt;
         double b[6] = { lo.x, lo.y, lo.z, hi.x, hi.y, hi.z };
         for (int k = 0; k < 6; ++k) o.box[k] = (float)(round2 ? floor(b[k] * 100.0 + 0.5) / 100.0 : b[k]);   // (a module's: to the hundredth, as
-    }                                                                                                      //  RCVR placed them by)
+        return true;                                                                                       //  RCVR placed them by)
+    };
+    for (int pi = 0; pi < PART_N; ++pi) { a.part[pi] = PartPts(); if (part(pi)) ++made; }
     // the heavy repeater's counter: its model's own display (its first material: three digits, two triangles each, the
     // ones first), a little out from the gun
     StaticMesh tr;
-    if (!ReadStaticMesh(sm, "TrandoshanRifle", tr) || tr.sec.empty() || tr.sec[0].nTris != 6) { ALOG("Game art: the heavy repeater's counter can't be read"); return false; }
+    if (!ReadStaticMesh(sm, "TrandoshanRifle", tr) || tr.sec.empty() || tr.sec[0].nTris != 6) { ALOG("Game art: the heavy repeater's counter can't be read"); return made > 0; }
     for (int t = 0; t < 6; ++t) {
         CtrTri& o = a.ctrTranRifle[t];
         int j = 0;
@@ -1353,7 +1455,7 @@ bool MakeParts(const Package& sm, Art& a)
 bool MakeScope(const Package& fx, Art& a)
 {
     Image img;
-    if (!ReadTexture(fx, "FBFX", "SniperOverlay", img) || img.w != kScopeOvW || img.h != kScopeOvH) return false;
+    if (!ReadTexture(fx, "FBFX", "SniperOverlay", img, kScopeOvW, kScopeOvH)) return false;
     for (int i = 0; i < kScopeOvW * kScopeOvH; ++i) {
         const uint8_t* c = &img.px[(size_t)i * 4];
         double t = (c[3] - 25.0) / 170.0; t = t < 0 ? 0 : t > 1 ? 1 : t;
@@ -1471,7 +1573,9 @@ static DWORD WINAPI ArtMain(LPVOID)
     DWORD t0 = GetTickCount();
     char root[MAX_PATH];
     snprintf(root, sizeof(root), "%s..\\", RCVR_Dir());
-    int got = Art_Load(root, g_art, Log);
+    int got = 0;
+    try { got = Art_Load(root, g_art, Log); }
+    catch (...) { Log("Game art: not enough memory to read it"); }   // (a pack's huge textures, in the game's 2 GB)
     const char* names[9] = { "glove", "grip hands", "ammo counters", "power cells", "anti-armour round", "Trandoshan magazines", "scope overlay",
                              "gun parts", "gun undersides" };
     char miss[256] = "";

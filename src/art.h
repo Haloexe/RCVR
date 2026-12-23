@@ -91,7 +91,7 @@ struct Art {
     DVert dispVert[456];
     unsigned int ammoTex[kAmmoTexW * kAmmoTexH];
     MagMesh magMesh[2];
-    MagVert magVert[936];
+    MagVert magVert[3000];                         // (936 in the game's own; a mod's model can have more)
     unsigned int magTex[kMagTexW * kMagTexH];
     RoundVert roundVert[kRoundVerts];
     unsigned int roundTex[kRoundTexW * kRoundTexH];
@@ -101,7 +101,7 @@ struct Art {
     unsigned int scopeOv[kScopeOvW * kScopeOvH];   // rgb: added on top of the view; alpha: how bright the view stays under it
     BodyGrip bodyGrip[kNumGripMeshes];
     PartPts part[PART_N];
-    float partPt[1200][3];
+    float partPt[12000][3];
     CtrTri ctrTranRifle[6];                        // the heavy repeater's counter (its model's own display)
     GunUnder under[kNumUnder];                     // the guns' undersides (ART_UNDER)
     int nUnder;

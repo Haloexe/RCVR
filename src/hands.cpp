@@ -219,6 +219,11 @@ static DWORD ShadeGrey(HV3 n)
     DWORD g = (DWORD)(k * 255.0f);
     return 0xFF000000u | (g << 16) | (g << 8) | g;
 }
+// His hand on that gun was made (art.cpp; v165: each gun's on its own).
+bool GripMade(int kind)
+{
+    return (Art_Ready() & ART_GRIPS) && g_art.grip[(kind >= 0 && kind < kNumGripMeshes) ? kind : 0].nv > 0;
+}
 static void EnsureGloveTexture(IDirect3DDevice9* dev)
 {
     if (!(Art_Ready() & ART_GLOVE)) return;             // (not read yet: the plain glove meanwhile)
@@ -371,7 +376,7 @@ bool Hands_WristPose(const HandFrame& h, float pos[3], float fore[3], float back
 {
     if (!h.valid) return false;
     HV3 O, A, B, C; float ms; const WristRef* w;
-    if (!gloveOnly && g_cfg.commandoGloves && h.gun && g_cfg.gunGripHand && (Art_Ready() & ART_GRIPS) && (Art_Ready() & ART_GLOVE)) {
+    if (!gloveOnly && g_cfg.commandoGloves && h.gun && g_cfg.gunGripHand && GripMade(h.gunKind) && (Art_Ready() & ART_GLOVE)) {
         const GripMesh& gm = g_art.grip[(h.gunKind >= 0 && h.gunKind < kNumGripMeshes) ? h.gunKind : 0];
         w = &kWristGrip[(h.gunKind >= 0 && h.gunKind < kNumGripMeshes) ? h.gunKind : 0];
         A = hv(h.gunF[0], h.gunF[1], h.gunF[2]); C = hv(h.gunU[0], h.gunU[1], h.gunU[2]);
@@ -833,7 +838,7 @@ void Hands_Draw(IDirect3DDevice9* dev, int eye, bool inScene)
         float fs = UE2_BodyHandSize(hands[i].left ? 0 : 1);
         if (fs > 0.0f) hands[i].scale = fs * kHandLen / 0.19f;  // (standing in for the body's hand: at its size)
         if (!commando) BuildHand(hands[i]);
-        else if (hands[i].gun && g_cfg.gunGripHand && (art & ART_GRIPS)) BuildGripHand(hands[i]);
+        else if (hands[i].gun && g_cfg.gunGripHand && GripMade(hands[i].gunKind)) BuildGripHand(hands[i]);
         else BuildCommandoHand(hands[i]);
     }
     for (int k = 0; k < nDisp; ++k) BuildGunDisplay(disp[k], R, U);

@@ -19,7 +19,6 @@
 #include <string.h>
 
 extern bool g_rcvrOwnDraw;
-void VR_HudEyeMap(float c[4]);
 int  UE2_PropOffsetIn(const char* cls, const char* name);
 
 template <class T> static void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
@@ -405,6 +404,8 @@ static void Draw(IDirect3DDevice9* dev, bool inScene)
     const float bx = 0.75f / W, by = 0.75f / H;                      // the four taps, three quarters of a pixel out
     const float gs = 1.0f / (1.5f * 128.0f);                         // grain: a grain texel over 1.5 pixels
     float gu = (g_grainSeed & 0xFFFF) / 65536.0f, gv = ((g_grainSeed >> 16) & 0xFFFF) / 65536.0f;
+    float md[4]; VR_HudEyeMap(md, true);                             // (the visor's window: at the HUD's own distance, "3D HUD")
+    if (!(fabsf(md[0]) > 1e-4f)) { md[0] = 1.0f; md[2] = 0.0f; }
     float m[4]; VR_HudEyeMap(m);                                     // canvas -> eye: x' = m0 x + m2, y' = m1 y + m3
     if (!(fabsf(m[0]) > 1e-4f) || !(fabsf(m[1]) > 1e-4f)) { m[0] = m[1] = 1.0f; m[2] = m[3] = 0.0f; }
     NV q[4];
@@ -419,7 +420,7 @@ static void Draw(IDirect3DDevice9* dev, bool inScene)
         float X = sx * 2.0f - 1.0f, Y = 1.0f - sy * 2.0f;            // this corner, eye NDC
         float cx = (X - m[2]) / m[0], cy = (Y - m[3]) / m[1];         // ...on the HUD's canvas
         float cu = (cx + 1.0f) * 0.5f, cv = (1.0f - cy) * 0.5f;
-        v.t[5][0] = cu; v.t[5][1] = cv;
+        v.t[5][0] = ((X - md[2]) / md[0] + 1.0f) * 0.5f; v.t[5][1] = cv;
         // the grain on the HUD's canvas too, so it's at the same place for both eyes (at infinity, like the HUD) - a
         // grain texel over 1.5 of the eye's pixels
         v.t[4][0] = cu * W * m[0] * gs + gu; v.t[4][1] = cv * H * m[1] * gs + gv;

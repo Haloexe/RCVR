@@ -543,6 +543,7 @@ static void __fastcall hkDraw(void* self, void* edx, void* viewport, int blit, v
                                                       //  the muzzle, so what it makes in the next tick is made there)
     VR_FrameTime(FT_DRAW, VR_NowMs() - t1);
 }
+static float g_eyeFov = 0.0f;                         // your own FOV, while the scope's view is drawn with its (hkSetupVision)
 static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hitData, int* hitSize)
 {
     if (!VR_WantDual()) {
@@ -559,12 +560,12 @@ static void DrawFrame(void* self, void* edx, void* viewport, int blit, void* hit
             float* ang = ViewFovPtr();
             if (ang) {
                 float saved = *ang, savedCull = g_cullFov;
-                *ang = fov;
+                *ang = fov; g_eyeFov = saved;
                 g_cullFov = fov;                         // zoomed: things show from further away, as in the game's zoom
                 NightVision_EyeBegin(); Motion_FlashesPlace(); FxTraceEyeBegin();
                 oDraw(self, edx, viewport, blit, hitData, hitSize);
                 FxTraceEyeEnd(-1);
-                *ang = saved;
+                *ang = saved; g_eyeFov = 0.0f;
                 g_cullFov = savedCull;
             }
             VR_ScopeEnd(ang != nullptr);
@@ -1506,7 +1507,7 @@ static bool BodyHandPose(const HandFrame& h, int side, float s, BHPose& out)
     // the game's own grip round the gun (as the gloves: with GunGripHand) - mirrored for the other hand, as the dual
     // pistols' left one and left-handed play hold the gun; but a left hand's hold on a side handle can't be: mirrored,
     // it would be on the gun's other side (that hand is a curled free hand there instead)
-    const BodyGrip* g = (h.gun && g_cfg.gunGripHand && h.gunKind >= 0 && h.gunKind < kNumGripMeshes && (Art_Ready() & ART_GRIPS)) ? &g_art.bodyGrip[h.gunKind] : nullptr;
+    const BodyGrip* g = (h.gun && g_cfg.gunGripHand && h.gunKind >= 0 && h.gunKind < kNumGripMeshes && (Art_Ready() & ART_GRIPS) && g_art.grip[h.gunKind].nv > 0) ? &g_art.bodyGrip[h.gunKind] : nullptr;
     bool mir = g && g->side != side;
     if (mir && h.gunSupport) g = nullptr;
     out.grip = g != nullptr;
@@ -2836,6 +2837,9 @@ static unsigned g_canvasFlushes = 0;   // FCanvasUtil::Flush calls (the vertex l
 static inline int      CanvasNum(void* cu)  { int raw = *(int*)((uint8_t*)cu + 0xA4); return (int)((unsigned)raw << 3) >> 3; }
 static inline uint8_t* CanvasData(void* cu) { return *(uint8_t**)((uint8_t*)cu + 0xA0); }
 
+float VR_HudEyeShift();
+bool  VR_HudCameraShift(float depth, float size, float dist, FVector& d);
+void  RCVR_SetVisorPart(int part);                    // main.cpp: the 3D visor's next draws: 1 its glass only, 2 its frame only, 0 all
 static void HudMoveVerts(void* cu, int start)
 {
     int n = CanvasNum(cu); uint8_t* d = CanvasData(cu);
@@ -2880,9 +2884,10 @@ static void HudMoveVerts(void* cu, int start)
     }
     float sx, sy, dy;
     if (!VR_HudCanvasMap(W, H, sx, sy, dy)) {                // (HUD size 0: as the game lays it out - HUD width still)
-        if (fabsf(wk - 1.0f) < 0.005f || g_cfg.hudFov > 1.0f || g_rcvrOwnDraw) return;
+        if ((fabsf(wk - 1.0f) < 0.005f && VR_HudEyeShift() == 0.0f) || g_cfg.hudFov > 1.0f || g_rcvrOwnDraw) return;
         sx = wk; sy = 1.0f; dy = 0.0f;
     } else sx *= wk;
+    const float ex = VR_HudEyeShift() * 0.5f * W;            // ("3D HUD": each eye its own, the HUD at its distance)
     static int nLog = 0;
     if (nLog == 0) Log("Helmet HUD: fitted into the centre of the view (canvas %.0fx%.0f, scale %.2f x %.2f, raised %.0f px)",
                        W, H, sx, sy, -dy);
@@ -2892,7 +2897,7 @@ static void HudMoveVerts(void* cu, int start)
     }
     for (int i = start; i < n; ++i) {
         float* p = (float*)(d + (size_t)i * 24);
-        p[0] = cx + (p[0] - cx) * sx;
+        p[0] = cx + (p[0] - cx) * sx + ex;
         p[1] = cy + (p[1] - cy) * sy + dy;
     }
 }
@@ -2938,6 +2943,69 @@ static void __fastcall hkHelmetFX(void* self, void* edx, void* vp, void* ri)
 // through the vision mode's shader. Did the world really go off-screen (the frame effects work: night vision is
 // theirs)? Asked as AccumulateWorkingTarget comes. Those passes are left out while RCVR draws the low-light look
 // (with nothing drawn off-screen they'd only draw their empty textures over it).
+// A flickering lamp (Actor.LightType: LT_Blink 3, LT_Flicker 4, LT_Strobe 5, LT_Flame 11) gets its brightness in
+// FDynamicLight::Update: LT_Flicker a throw of rand() every time it's asked, so each eye's picture had its own, at the
+// headset's rate: a strobe that differs between your eyes. (LT_Blink and LT_Strobe change every frame too.) It's worked
+// out as a steady light here, and its colour then scaled by a slow swing around the brightness it has on average, which
+// goes by the level's clock: the same for both eyes. (v165; found and written by dan4astr on GitHub, issue #6)
+typedef void (__fastcall* LightUpdate_t)(void* self, void* edx);
+static LightUpdate_t oLightUpdate = nullptr;
+static float LampNoise(uint32_t seed, int i)                        // -1..1, the same for the same lamp and moment
+{
+    uint32_t h = seed * 2654435761u ^ (uint32_t)i * 2246822519u;
+    h ^= h >> 15; h *= 3266489917u; h ^= h >> 13; h *= 668265263u; h ^= h >> 16;
+    return (float)(h & 0xFFFF) / 32767.5f - 1.0f;
+}
+static float LampLevel(int type, uint32_t seed, float t, float swing)   // its brightness, a share of its full one
+{
+    const float mean = type == 4 ? 0.375f : type == 11 ? 0.9f : 0.5f;
+    const float at = (t > 0.0f && t < 1.0e7f ? t : 0.0f) * 2.5f;     // (two and a half changes a second, eased)
+    const int   i = (int)at;
+    float f = at - (float)i; f = f * f * (3.0f - 2.0f * f);
+    const float n = LampNoise(seed, i) * (1.0f - f) + LampNoise(seed, i + 1) * f;
+    if (type == 11) swing *= 0.15f;
+    return mean * (1.0f + swing * n);
+}
+static void __fastcall hkLightUpdate(void* self, void* edx)
+{
+    static int oType = -2, oLevel = -1, oTime = -1;                  // Actor.LightType, Actor.Level, LevelInfo.TimeSeconds
+    if (oType < 0 && VR_IsActive()) {
+        static int tries = 0; static DWORD at = 0; const DWORD now = GetTickCount();
+        if (tries < 10 && (!at || now - at > 2000)) {
+            at = now | 1; ++tries;
+            const int a = UE2_PropOffsetIn("Actor", "LightType"), b = UE2_PropOffsetIn("Actor", "Level"), c = UE2_PropOffsetIn("LevelInfo", "TimeSeconds");
+            if (a >= 0x28 && a < 0x400 && b >= 0x28 && b < 0x400 && c >= 0x28 && c < 0x1000) { oLevel = b; oTime = c; oType = a; }
+            if (oType >= 0 || tries >= 10) Log("Lights: LightType +0x%X, Level +0x%X, TimeSeconds +0x%X - flickering lamps %s", a, b, c, oType >= 0 ? "calmed" : "left as the game has them");
+        }
+    }
+    uint8_t* a = self ? *(uint8_t**)self : nullptr;                   // FDynamicLight: its actor first, its colour at +8
+    const uint8_t type = a && oType >= 0 ? a[oType] : 0;
+    if ((type != 3 && type != 4 && type != 5 && type != 11) || !VR_IsActive()) { oLightUpdate(self, edx); return; }
+    uint8_t* level = *(uint8_t**)(a + oLevel);
+    const float t = level ? *(float*)(level + oTime) : 0.0f;
+    a[oType] = 1;                                                    // LT_Steady
+    oLightUpdate(self, edx);
+    a[oType] = type;
+    float* c = (float*)((uint8_t*)self + 8);
+    for (int j = 0; j < 3; ++j) if (!(c[j] >= 0.0f && c[j] <= 64.0f)) return;   // (not a colour: left alone)
+    const float k = LampLevel(type, (uint32_t)(uintptr_t)a >> 4, t, g_cfg.flickerLights * 0.01f);
+    for (int j = 0; j < 4; ++j) c[j] *= k;
+    static int logs = 0;
+    if (logs++ < 3) Log("Lights: a flickering lamp (the game's light type %d) calmed - the same in both eyes, a %.0f%% swing", type, g_cfg.flickerLights);
+}
+// UHelmet::SetupVisionMode picks the vision mode for the NEXT picture: zoomed in (the controller's FOV under 85), the
+// sniper's - blue, with its white ring over the whole view. The scope's own pass has a narrow FOV, so the picture after
+// it, your left eye's, got that. It's asked with your own FOV instead. (v165; dan4astr's too)
+typedef void (__fastcall* SetupVision_t)(void* self, void* edx, void* vp);
+static SetupVision_t oSetupVision = nullptr;
+static void __fastcall hkSetupVision(void* self, void* edx, void* vp)
+{
+    float* a = VR_ScopePass() && g_eyeFov > 0.0f ? ViewFovPtr() : nullptr;
+    const float was = a ? *a : 0.0f;
+    if (a) *a = g_eyeFov;
+    oSetupVision(self, edx, vp);
+    if (a) *a = was;
+}
 static HelmetDraw_t oDrawHelmet = nullptr, oSetWorkingTarget = nullptr, oAccumulateWT = nullptr, oMipWT = nullptr, oDrawAccum = nullptr;
 static void VisorPutBack();
 static void __fastcall hkDrawHelmet(void* self, void* edx, void* vp, void* ri)
@@ -3041,10 +3109,48 @@ typedef void* (__fastcall* ActorScene_t)(void* self, void* edx, void* vp, void* 
 static ActorScene_t oActorScene = nullptr;
 static float g_visorGameFov = 84.0f;          // the game's own field for its visor's view (its HUD spread across it)
 float VR_NormalFov();
+// "3D HUD": the visor's scene, drawn twice - its glass with the readouts as seen at HUD distance, then its frame at
+// Helmet distance (the scene's camera is put where the frame wants it; for the glass its view is moved on by the
+// difference). (v166; by dan4astr on GitHub, issue #6)
+static void*   g_visorNode = nullptr;
+static FVector g_visorGlassBy;
+typedef void (__fastcall* ActorSceneRender_t)(void* self, void* edx, void* ri);
+static ActorSceneRender_t oActorSceneRender = nullptr;
+static bool VisorViewOK(const float* M)                           // is that the world-to-camera matrix (a turn and a move)?
+{
+    for (int j = 0; j < 3; ++j) {
+        const float n = M[j] * M[j] + M[4 + j] * M[4 + j] + M[8 + j] * M[8 + j];
+        if (!(n > 0.98f && n < 1.02f) || !(fabsf(M[12 + j]) < 1.0e7f) || !(fabsf(M[4 * j + 3]) < 1e-3f)) return false;
+    }
+    return fabsf(M[15] - 1.0f) < 1e-3f;
+}
+static void __fastcall hkActorSceneRender(void* self, void* edx, void* ri)
+{
+    const bool visor = self && self == g_visorNode;
+    g_visorNode = nullptr;
+    float* M = visor ? (float*)((uint8_t*)self + 0x14) : nullptr; // FSceneNode: the world to the camera (row vectors)
+    if (!M || !VisorViewOK(M)) {
+        static bool said = false;
+        if (M && !said) { said = true; Log("Visor: its view isn't where it's expected - the helmet's frame and its readouts at one distance"); }
+        oActorSceneRender(self, edx, ri);
+        return;
+    }
+    const float keep[3] = { M[12], M[13], M[14] };
+    const FVector& d = g_visorGlassBy;
+    for (int j = 0; j < 3; ++j) M[12 + j] = keep[j] - (d.X * M[j] + d.Y * M[4 + j] + d.Z * M[8 + j]);
+    RCVR_SetVisorPart(1);
+    oActorSceneRender(self, edx, ri);
+    for (int j = 0; j < 3; ++j) M[12 + j] = keep[j];
+    RCVR_SetVisorPart(2);
+    oActorSceneRender(self, edx, ri);
+    RCVR_SetVisorPart(0);
+}
 static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
                                      const FVector* loc, const FRotator* rot, float fov, int flag)
 {
     FRotator turned;
+    FVector aside;
+    g_visorNode = nullptr;
     if (g_visorPass && actor && actor == g_visorHud && g_cfg.gameVisor && VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass()) {
         const float kD2R = 3.14159265f / 180.0f;
         float n = VR_NormalFov();
@@ -3085,6 +3191,20 @@ static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, 
                          "(Visor size 0)", f, fov);
             }
             fov = f;
+            // "3D HUD": each eye its own view of it - the visor's glass, 13 units in front of the camera, as at HUD distance
+            FVector fr, gl;
+            const bool a = VR_HudCameraShift(13.0f, s, g_cfg.helmetDistance, fr), b = VR_HudCameraShift(13.0f, s, g_cfg.hudDistance, gl);
+            if (loc && a && b) {
+                if (oActorSceneRender && fabsf(g_cfg.helmetDistance - g_cfg.hudDistance) > 0.01f) {
+                    g_visorNode = self;
+                    g_visorGlassBy.X = gl.X - fr.X; g_visorGlassBy.Y = gl.Y - fr.Y; g_visorGlassBy.Z = gl.Z - fr.Z;
+                } else fr = gl;                                          // (one distance for both: the readouts')
+                aside = *loc; aside.X += fr.X; aside.Y += fr.Y; aside.Z += fr.Z;
+                loc = &aside;
+                static int said = 0;
+                if (said++ < 2) Log("Visor: 3D HUD - eye %d sees it from its own side: its frame %.2f m off, its readouts %.2f m (camera moved %.2f units)",
+                                    VR_CurrentEye(), g_cfg.helmetDistance, g_cfg.hudDistance, sqrtf(fr.X * fr.X + fr.Y * fr.Y + fr.Z * fr.Z));
+            }
         }
     }
     return oActorScene(self, edx, vp, rt, actor, camActor, loc, rot, fov, flag);
@@ -4775,6 +4895,7 @@ bool UE2_InstallHooks()
         if (!core) g_hudScope = -1000000;   // never move anything without DrawHUD + Flush
         {   // night vision (see hkDrawHelmet)
             struct { const char* name; void* hk; void** orig; } nv[] = {
+                { "?SetupVisionMode@UHelmet@@QAEXPAVUViewport@@@Z", (void*)hkSetupVision, (void**)&oSetupVision },
                 { "?DrawHelmet@UHelmet@@QAEXPAVUViewport@@PAVFRenderInterface@@@Z", (void*)hkDrawHelmet, (void**)&oDrawHelmet },
                 { "?SetWorkingTarget@UFrameFX@@QAEXPAVUViewport@@PAVFRenderInterface@@@Z", (void*)hkSetWorkingTarget, (void**)&oSetWorkingTarget },
                 { "?AccumulateWorkingTarget@UFrameFX@@QAEXPAVUViewport@@PAVFRenderInterface@@@Z", (void*)hkAccumulateWT, (void**)&oAccumulateWT },
@@ -4789,6 +4910,13 @@ bool UE2_InstallHooks()
             }
             Log("UE2: night vision hooks %d/%d", nn, nAll);
         }
+        {   // flickering lamps (see hkLightUpdate)
+            void* lu = (void*)GetProcAddress(engine, "?Update@FDynamicLight@@QAEXXZ");
+            if (lu && MH_CreateHook(lu, (void*)hkLightUpdate, (void**)&oLightUpdate) == MH_OK && MH_EnableHook(lu) == MH_OK)
+                Log("UE2: FDynamicLight::Update hooked at %p (flickering lamps the same for both eyes)", lu);
+            else
+                Log("UE2: FDynamicLight::Update not hooked (%p) - flickering lamps stay as the game has them", lu);
+        }
         {   // the game's Visor option set aside while it draws its view (see VisorSetAside)
             void* ps = (void*)GetProcAddress(engine, "?Render@FPlayerSceneNode@@UAEXPAVFRenderInterface@@@Z");
             if (ps && MH_CreateHook(ps, (void*)hkPlayerScene, (void**)&oPlayerScene) == MH_OK && MH_EnableHook(ps) == MH_OK)
@@ -4797,6 +4925,11 @@ bool UE2_InstallHooks()
                 Log("UE2: FPlayerSceneNode::Render not hooked (%p) - with the game's Visor option on, its 3D visor is drawn as it is", ps);
             void* as = FindExport(engine, "??0FActorSceneNode@@QAE@PAVUViewport@@PAVFRenderTarget@@PAVAActor@@2ABVFVector@@ABVFRotator@@MH@Z",
                                   "??0FActorSceneNode@@QAE@PAV");
+            void* ar = (void*)GetProcAddress(engine, "?Render@FActorSceneNode@@UAEXPAVFRenderInterface@@@Z");
+            if (!(ar && MH_CreateHook(ar, (void*)hkActorSceneRender, (void**)&oActorSceneRender) == MH_OK && MH_EnableHook(ar) == MH_OK)) {
+                oActorSceneRender = nullptr;
+                Log("Visor: its scene's Render not hooked - with 3D HUD the helmet's frame and its readouts are at one distance");
+            }
             if (as && MH_CreateHook(as, (void*)hkActorScene, (void**)&oActorScene) == MH_OK && MH_EnableHook(as) == MH_OK)
                 Log("UE2: FActorSceneNode hooked at %p (the game's 3D visor drawn at the headset view's field)", as);
             else
