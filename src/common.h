@@ -8,10 +8,11 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v162"
+#define RCVR_VERSION "v163"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
+float RCVR_ParseFloat(const char* s, float d);     // main.cpp: a number from rcvr.ini ("" or no number: d)
 
 // ---------------------------------------------------------------- config
 struct Config {

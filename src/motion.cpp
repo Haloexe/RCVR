@@ -657,9 +657,9 @@ static WeaponCfg* GetWeaponCfg(const char* name)
     snprintf(w->name, sizeof(w->name), "%s", name);
     char sec[96]; snprintf(sec, sizeof(sec), "Weapon.%s", name);
     auto rd = [&](const char* k, float d) {
-        char buf[32], def[32]; snprintf(def, sizeof(def), "%f", d);
-        GetPrivateProfileStringA(sec, k, def, buf, sizeof(buf), g_iniPath);
-        return (float)atof(buf);
+        char buf[32];
+        GetPrivateProfileStringA(sec, k, "", buf, sizeof(buf), g_iniPath);
+        return RCVR_ParseFloat(buf, d);
     };
     bool tp = strncmp(name, "3P.", 3) == 0;      // third-person weapon model: origin is already at the grip
     w->gx = rd("GripForward", tp ? 0.0f : g_cfg.gripForward);
@@ -1784,7 +1784,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     static unsigned calHeld = 0;
     enum { CH_RTRIG = 1, CH_A = 2, CH_B = 4, CH_X = 8, CH_Y = 16, CH_RCLICK = 32, CH_LCLICK = 64 };
     bool f12now = (GetAsyncKeyState(g_cfg.calibKey) & 0x8000) != 0;
-    if ((f12now && !f12) || g_calibToggleReq) {
+    if ((f12now && !f12 && GameHasFocus()) || g_calibToggleReq) {   // (v163: not one typed in another program)
         g_calibToggleReq = false;
         g_calib = !g_calib;
         ReleaseAll(); g_moveX = g_moveY = 0;
@@ -2471,6 +2471,14 @@ static void UpdateCrosshair(void* pc)
                 if (!m && k < nOrig && origM[k][i] && UE2_IsLive(origM[k][i])) {
                     *slot = origM[k][i];
                     Log("Weapon %s put back - the game's own crosshair shows again", i ? "lock-on ring" : "reticle");
+                } else if (!m && !i) {                   // (v163: a gun from a savegame made with it taken off - the save keeps
+                    static void* asked = nullptr; static unsigned askedGen = 0;   //  that: the one its class has. Once a gun)
+                    if (asked != g_weaponActor || askedGen != gen) {
+                        asked = g_weaponActor; askedGen = gen;
+                        void* def = UE2_IsLive(g_weaponActor) ? UE2_DefaultObject(*(void**)((uint8_t*)g_weaponActor + 0x24)) : nullptr;
+                        void* t = def && !IsBadReadPtr((uint8_t*)def + offs[i], 4) ? *(void**)((uint8_t*)def + offs[i]) : nullptr;
+                        if (t && UE2_IsLive(t)) { *slot = t; Log("Weapon reticle put back from its class (the savegame had it off)"); }
+                    }
                 }
                 if (k < nOrig) origM[k][i] = nullptr;
                 continue;
@@ -7803,6 +7811,7 @@ static bool   g_offHeld = false;                   // (v161) hold mode: the gun 
 static void*  g_pkWant = nullptr;                  // (v161) a gun just picked up, on its way into your hand: the game is asked to
 static int    g_pkGroup = 0;                       // switch to it (the gun you hold stays in your hand until it has)
 static DWORD  g_pkUntil = 0, g_pkNext = 0;
+static bool   g_pkEmpty = false;                   // (v163) ...into an empty gun hand, as soon as that hand can take it
 static void*  g_pkPawn = nullptr;                  // ...whose inventory the scans have been watching, in which level,
 static int    g_pkLevel = -1, g_pkSteady = 0;      // and for how many scans (a level's start or a savegame isn't a pickup)
 struct HRet { void* weapon; double t0; V3 P, F, R, U; bool sounded; };
@@ -7894,8 +7903,13 @@ static void* InvWeaponOfGroup(int g)
 // (nothing lets go of a gun but the grip's release); from then on that grip holds it like any other gun. Only with the
 // setting off, or that hand busy with something else, does it go onto your back, with the holster's clack and a tick
 // in both hands.
+// (v163) Two ways that still left it on your back, both with a gun you had picked up before as the game's weapon (which it
+// stays when you let go of it): the game drops that one and may have the new one out at once - out for the game, but on
+// your back for you, not in your hand - and for a moment none of your guns is out while the new one's model is made. The
+// first is taken into your hand like any other now; in the second it's tried again for a second and a half (g_pkEmpty).
 static bool HolstersVisible();
 static bool Grab(int s);
+static bool PickupHandFree() { return g_rHold || (Holster_On() && !Grenade_Busy(1) && !Scav_HandBusy(1)); }
 static bool PickupSteady(void* pawn, int level, void*& forPawn, int& forLevel, int& steady)
 {
     if (!pawn || pawn != forPawn || level != forLevel) { forPawn = pawn; forLevel = level; steady = 0; return false; }
@@ -7917,7 +7931,8 @@ static void Pickup_Got(void* nw, const HSlot& was)
     if (was.weapon) snprintf(swap, sizeof(swap), " - in place of the %s you carried, which the game drops at your feet (one such gun at a time)", was.cfg + 3);
     static int logs = 0;
     void* pw = PawnWeapon();
-    if (g_rWant == nw || g_spawnWant == nw || pw == nw) {        // the weapon spawner's (it puts it in your hand itself), or out already
+    if (g_rWant == nw || g_spawnWant == nw || (pw == nw && g_rHold)) {   // the weapon spawner's (it puts it in your hand
+                                                                 // itself), or in your hand already
         if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s", cn, ammo, swap);
         return;
     }
@@ -7925,7 +7940,13 @@ static void Pickup_Got(void* nw, const HSlot& was)
     const char* sh = g_cfg.leftHanded ? "right" : "left";
     // (an empty gun hand is free for it while a gun of yours is the game's weapon - not a hand signal or the bacta - and
     // it holds no grenade or droid)
-    const bool handFree = g_rHold || (Holster_On() && !Grenade_Busy(1) && !Scav_HandBusy(1));
+    const bool handFree = PickupHandFree();
+    const bool waits = !handFree && !Grenade_Busy(1) && !Scav_HandBusy(1);   // (empty, and none of your guns out just now)
+    if (waits && PickupToHand(g_cfg.pickupToHand, HolstersVisible(), true, g_rWant != nullptr, hasAmmo, GroupOf(nw))) {
+        g_pkWant = nw; g_pkEmpty = true; g_pkUntil = GetTickCount() + 1500;
+        if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s - your gun hand is empty: it's put in it as soon as a gun of yours is out", cn, ammo, swap);
+        return;
+    }
     if (PickupToHand(g_cfg.pickupToHand, HolstersVisible(), handFree, g_rWant != nullptr, hasAmmo, GroupOf(nw))) {
         if (!g_rHold) {                                          // (v162) an empty gun hand: taken off your back into it
             if (Grab(SL_BACK)) {
@@ -7936,7 +7957,7 @@ static void Pickup_Got(void* nw, const HSlot& was)
             }
         } else {
             DWORD ms = GetTickCount();
-            g_pkWant = nw; g_pkGroup = 5; g_pkUntil = ms + 4000; g_pkNext = ms + 250;   // (a moment for the game's own pick-up to end)
+            g_pkWant = nw; g_pkEmpty = false; g_pkGroup = 5; g_pkUntil = ms + 4000; g_pkNext = ms + 250;   // (a moment for the game's own pick-up to end)
             if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s - it comes into your hand (Picked-up gun to your hand); let go of it "
                                  "and it goes onto your back, over your %s shoulder", cn, ammo, swap, sh);
             return;
@@ -7948,7 +7969,7 @@ static void Pickup_Got(void* nw, const HSlot& was)
                          "squeeze there takes it", cn, ammo, swap, sh,
                          !hasAmmo ? "it's empty: the game won't hold it" : !g_cfg.pickupToHand ? "Picked-up gun to your hand is off" :
                          g_rWant ? "a gun was on its way into your hand" : !HolstersVisible() ? "the holsters weren't showing just then" :
-                         "your empty gun hand couldn't take it just then: it held something else, or no gun of yours was out");
+                         "your empty gun hand couldn't take it just then: it held something else");
 }
 static void ScanInventory()
 {
@@ -8480,6 +8501,19 @@ static void PickupWatch(DWORD now)
 static void Pickup_GameTick(DWORD now)
 {
     if (!g_pkWant) return;
+    if (g_pkEmpty) {                                               // (v163: for an empty gun hand - Pickup_Got)
+        if (!UE2_IsLive(g_pkWant) || g_slots[SL_BACK].weapon != g_pkWant || g_rHold || g_rWant) { g_pkWant = nullptr; return; }
+        if (PickupHandFree()) {
+            const bool took = Grab(SL_BACK);
+            g_pkWant = nullptr;
+            static int logs = 0; if (took && logs++ < 10) Log("Pickup: it's put in your empty gun hand");
+        } else if ((int)(now - g_pkUntil) >= 0) {
+            g_pkWant = nullptr;
+            Snd(g_cfg.sndHolster); Buzz(1, 1500, 0.03); Buzz(0, 1500, 0.03);
+            static int logs = 0; if (logs++ < 10) Log("Pickup: no gun of yours came out for a second and a half - it's on your back (an empty gun hand's squeeze there takes it)");
+        }
+        return;
+    }
     void* pw = PawnWeapon();
     if (pw == g_pkWant) {
         if (WeaponSettled(pw)) {

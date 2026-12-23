@@ -69,6 +69,11 @@ static void ActRecommended()
 {
     g_cfg.stereoMode = 2; g_cfg.exactProjection = false; g_cfg.worldScale = 95.0f; g_cfg.ipdScale = 1.0f;
     g_cfg.viewTrim = 1.0f; g_cfg.positionalTracking = true; g_cfg.worldSize = 100.0f;
+    // (v163: the test switches too - numpad 8 and 9 flip your head's movement and tilt, and save it)
+    g_cfg.invertPosition = g_cfg.invertRoll = g_cfg.swapEyes = false;
+    WritePrivateProfileStringA("VR", "InvertPosition", "0", g_iniPath);
+    WritePrivateProfileStringA("VR", "InvertRoll", "0", g_iniPath);
+    WritePrivateProfileStringA("VR", "SwapEyes", "0", g_iniPath);
     WritePrivateProfileStringA("VR", "WorldSize", "100.000", g_iniPath);
     WritePrivateProfileStringA("VR", "Stereo", "2", g_iniPath);
     WritePrivateProfileStringA("VR", "ExactProjection", "0", g_iniPath);
@@ -93,7 +98,7 @@ static Item g_items[] = {
 
     { IT_HEADER, "VIEW" },
     { IT_ACTION, "Restore recommended view settings", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActRecommended,
-      "Both eyes, normal view at true-size zoom 1.00, head & hand scale 95, world size 100%, stereo strength 1.00, true-size angles." },
+      "Both eyes, normal view at true-size zoom 1.00, head & hand scale 95, world size 100%, stereo strength 1.00, true-size angles, head tracking the right way round." },
     { IT_FLOAT,  "Headset resolution",     "RenderScale", &g_cfg.renderScale, 0, 0, 0.25f, 1.0f, 3.0f, "%.0f %%", 100, 0, 0, 0, 0,
       "How big the game draws each eye. 100% = the size of its window (or screen). Higher is sharper and works the graphics card harder. Applies a moment after you stop changing it (the picture blinks once): the size beside it then says 'now'. Past your headset's own resolution (rcvr.log: \"SteamVR's size\") it gets little sharper." },
     { IT_FLOAT,  "World size",             "WorldSize", &g_cfg.worldSize, 0, 0, 2, 50, 200, "%.0f %%", 1, 0, 0, 0, 0,
@@ -380,7 +385,8 @@ static bool g_warnedInit = false;
 
 static bool Init()
 {
-    if (g_menuOvl != vr::k_ulOverlayHandleInvalid) return true;
+    static bool failed = false;                             // (its picture couldn't be made: no menu, rather than a crash
+    if (g_menuOvl != vr::k_ulOverlayHandleInvalid) return !failed;   //  drawing into one that isn't there)
     vr::IVROverlay* ovl = VR_OverlayIface();
     ID3D11Device* d = VR_D3D11Device();
     if (!ovl || !d) { if (!g_warnedInit) { g_warnedInit = true; Log("Menu: SteamVR overlay not available"); } return false; }
@@ -394,13 +400,14 @@ static bool Init()
     td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(d->CreateTexture2D(&td, nullptr, &g_menuTex))) { Log("Menu: texture creation failed"); return false; }
+    if (FAILED(d->CreateTexture2D(&td, nullptr, &g_menuTex))) { failed = true; Log("Menu: texture creation failed"); return false; }
 
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H;   // top-down
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
     g_dc = CreateCompatibleDC(nullptr);
     g_bmp = CreateDIBSection(g_dc, &bi, DIB_RGB_COLORS, (void**)&g_bits, nullptr, 0);
+    if (!g_dc || !g_bmp || !g_bits) { failed = true; Log("Menu: its picture couldn't be made (no memory)"); return false; }
     SelectObject(g_dc, g_bmp);
     auto font = [](int h, int w) { return CreateFontA(-h, 0, 0, 0, w, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Segoe UI"); };
     g_fTitle = font(44, FW_BOLD); g_fItem = font(30, FW_NORMAL); g_fSmall = font(24, FW_NORMAL); g_fHelp = font(20, FW_NORMAL);

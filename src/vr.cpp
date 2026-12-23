@@ -1188,6 +1188,13 @@ static void Stats(bool screen)
             if (g_cumGameHave) { prev = g_cumGame; prevMs = g_cumGameMs; havePrev = true; }
             g_paceMs = 0;
         }
+        if (g_hmd) {                  // (v163) the headset's eye distance, turned on its wheel or set late: followed
+            float ipd = g_hmd->GetFloatTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_UserIpdMeters_Float);
+            if (ipd >= 0.04f && ipd <= 0.09f && fabsf(ipd - g_ipd) > 0.0002f) {
+                Log("Headset IPD now %.1f mm (was %.1f)", ipd * 1000.0f, g_ipd * 1000.0f);
+                g_ipd = ipd;
+            }
+        }
         if (g_devEx) {                // what stands in for the game's managed resources (rcvr_ex.h) - logged when it changes
             static LONG last = -1; static int logs = 0;
             LONG now = g_rcvrEx.textures + g_rcvrEx.cubes + g_rcvrEx.volumes + g_rcvrEx.vbuffers + g_rcvrEx.ibuffers + g_rcvrEx.fallbacks + g_rcvrEx.failedUploads;
@@ -1457,6 +1464,17 @@ static bool GameHasFocus()
     if (fg) GetWindowThreadProcessId(fg, &pid);
     return pid == GetCurrentProcessId();
 }
+// A key that changes a setting and saves it: only with the game's window in front (v163). Windows gives RCVR the
+// keyboard's state whichever window has it, so numbers typed on the number pad in another program turned your head's
+// tracking off or flipped it, or changed the zoom, for good - and F11 in a browser put the game in mono.
+static bool KeySetting(int vk)
+{
+    if (!KeyPressed(vk)) return false;
+    if (GameHasFocus()) return true;
+    static int logs = 0;
+    if (logs++ < 3) Log("Key 0x%02X left alone: the game's window isn't in front", vk);
+    return false;
+}
 static void HandleKeys()
 {
     if (KeyPressed(g_cfg.menuKey)) Menu_Toggle();
@@ -1469,31 +1487,31 @@ static void HandleKeys()
         static const char* names[] = { "auto", "always virtual screen", "always VR" };
         Log("Screen mode: %s", names[g_screenOverride]);
     }
-    if (g_cfg.scaleUpKey != g_cfg.menuKey && KeyPressed(g_cfg.scaleUpKey))   { g_cfg.worldScale *= 1.05f; SaveWorldScale(); }
-    if (KeyPressed(g_cfg.scaleDownKey)) { g_cfg.worldScale /= 1.05f; SaveWorldScale(); }
-    if (KeyPressed(g_cfg.stereoKey)) {
+    if (g_cfg.scaleUpKey != g_cfg.menuKey && KeySetting(g_cfg.scaleUpKey))   { g_cfg.worldScale *= 1.05f; SaveWorldScale(); }
+    if (KeySetting(g_cfg.scaleDownKey)) { g_cfg.worldScale /= 1.05f; SaveWorldScale(); }
+    if (KeySetting(g_cfg.stereoKey)) {
         g_cfg.stereoMode = g_cfg.stereoMode == 2 ? 0 : g_cfg.stereoMode == 0 ? 1 : 2;   // both -> mono -> alternate -> both
         g_eye = 0;
         char buf[8]; snprintf(buf, sizeof(buf), "%d", g_cfg.stereoMode);
         WritePrivateProfileStringA("VR", "Stereo", buf, g_iniPath);
         Log("Stereo mode %d: %s (saved)", g_cfg.stereoMode, StereoName());
     }
-    if (KeyPressed(g_cfg.posKey)) {
+    if (KeySetting(g_cfg.posKey)) {
         g_cfg.positionalTracking = !g_cfg.positionalTracking;
         WritePrivateProfileStringA("VR", "PositionalTracking", g_cfg.positionalTracking ? "1" : "0", g_iniPath);
         Log("Head position tracking %s (saved)", g_cfg.positionalTracking ? "ON" : "OFF - rotation only");
     }
-    if (KeyPressed(g_cfg.invPosKey)) {
+    if (KeySetting(g_cfg.invPosKey)) {
         g_cfg.invertPosition = !g_cfg.invertPosition;
         WritePrivateProfileStringA("VR", "InvertPosition", g_cfg.invertPosition ? "1" : "0", g_iniPath);
         Log("Head position direction %s (saved)", g_cfg.invertPosition ? "FLIPPED" : "normal");
     }
-    if (KeyPressed(g_cfg.invRollKey)) {
+    if (KeySetting(g_cfg.invRollKey)) {
         g_cfg.invertRoll = !g_cfg.invertRoll;
         WritePrivateProfileStringA("VR", "InvertRoll", g_cfg.invertRoll ? "1" : "0", g_iniPath);
         Log("Head tilt (roll) direction %s (saved)", g_cfg.invertRoll ? "FLIPPED" : "normal");
     }
-    if (KeyPressed(g_cfg.abKey)) {
+    if (KeySetting(g_cfg.abKey)) {
         static float saved = 0.0f;
         if (g_cfg.viewTrim != 1.0f) { saved = g_cfg.viewTrim; g_cfg.viewTrim = 1.0f; }
         else if (saved > 0.0f)      { g_cfg.viewTrim = saved; }
@@ -1502,7 +1520,7 @@ static void HandleKeys()
             g_cfg.viewTrim == 1.0f ? " (true-to-life angles)" : " (your zoom)", TargetFov());
         if (g_texW) ComputeBounds(false);
     }
-    int trimDir = KeyPressed(g_cfg.zoomInKey) ? 1 : KeyPressed(g_cfg.zoomOutKey) ? -1 : 0;
+    int trimDir = KeySetting(g_cfg.zoomInKey) ? 1 : KeySetting(g_cfg.zoomOutKey) ? -1 : 0;
     if (trimDir) {
         g_cfg.viewTrim *= trimDir > 0 ? 1.03f : 1.0f / 1.03f;
         if (g_cfg.viewTrim < 0.5f) g_cfg.viewTrim = 0.5f;

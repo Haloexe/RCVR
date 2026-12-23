@@ -274,7 +274,7 @@ name in it - look a log over before posting it publicly.
   to v159. Each pull of the trigger now presses a button once, however long
   you hold it.
 - A gun you pick up "drops back to the floor", or nothing seems to happen:
-  update to v162 (it comes into your gun hand, empty or not). Before v161
+  update to v163 (it comes into your gun hand, empty or not). Before v161
   it went onto your back without a sign, over your other shoulder, and the
   next one you picked up took its place: the old one dropped at your feet.
 - You look down and see a gun at your belt that you can't take: that's the

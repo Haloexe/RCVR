@@ -47,12 +47,21 @@ static int   IniInt  (const char* ini, const char* k, int d)    // accepts decim
     GetPrivateProfileStringA("VR", k, "", buf, sizeof(buf), ini);
     return buf[0] ? (int)strtol(buf, nullptr, 0) : d;
 }
+// A number as it's written in rcvr.ini, or `d` where there's none. (Before v163 a key left empty, "WorldScale=", was
+// read as 0 - no head or hand movement at all - and "0,35" as 0: many write their decimals with a comma.)
+float RCVR_ParseFloat(const char* s, float d)
+{
+    char b[64]; char* end = nullptr;
+    snprintf(b, sizeof(b), "%s", s ? s : "");
+    double v = strtod(b, &end);
+    if (*end == ',' && end[1] >= '0' && end[1] <= '9' && !strchr(b, '.')) { *end = '.'; v = strtod(b, &end); }
+    return end == b || !(v > -1.0e9 && v < 1.0e9) ? d : (float)v;      // (no number there, or not one that can be meant)
+}
 static float IniFloat(const char* ini, const char* k, float d)
 {
-    char buf[64], def[64];
-    snprintf(def, sizeof(def), "%f", d);
-    GetPrivateProfileStringA("VR", k, def, buf, sizeof(buf), ini);
-    return (float)atof(buf);
+    char buf[64];
+    GetPrivateProfileStringA("VR", k, "", buf, sizeof(buf), ini);
+    return RCVR_ParseFloat(buf, d);
 }
 
 void LoadConfig(const char* ini)
@@ -66,7 +75,9 @@ void LoadConfig(const char* ini)
     c.invertRoll         = IniBool (ini, "InvertRoll",         c.invertRoll);
     c.invertPosition     = IniBool (ini, "InvertPosition",     c.invertPosition);
     c.worldScale         = IniFloat(ini, "WorldScale",         c.worldScale);
+    if (!(c.worldScale >= 10.0f && c.worldScale <= 1000.0f)) c.worldScale = 95.0f;   // (0 would divide by it all over)
     c.ipdScale           = IniFloat(ini, "IPDScale",           c.ipdScale);
+    if (!(c.ipdScale >= 0.0f && c.ipdScale <= 10.0f)) c.ipdScale = 1.0f;
     c.swapEyes           = IniBool (ini, "SwapEyes",           c.swapEyes);
     c.worldSize          = IniFloat(ini, "WorldSize",          c.worldSize);
     if (c.worldSize < 25.0f || c.worldSize > 400.0f) c.worldSize = 100.0f;
