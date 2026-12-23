@@ -153,13 +153,14 @@ Holsters    Your pistol is on your gun-hand hip, the DC-17m over your
             shoulder. Reach there and squeeze the gun hand's grip to draw;
             let go to holster it.
 
-Picking a   Point your gun hand at a gun on the floor and press X. With a gun
-gun up      in your hand, the new one comes into your hand; let go and it
-            goes over your other shoulder. With an empty hand it goes there
-            at once (a clack, and a tick in both hands). You carry one such
-            gun at a time: another one takes its place, and the old one drops
-            at your feet. To take it from your back, reach across with your
-            gun hand, or over that shoulder with your other hand, and squeeze.
+Picking a   Point your gun hand at a gun on the floor and press X. It comes
+gun up      into your gun hand, in place of the gun there. An empty hand gets
+            it too: it stays in your open hand until you squeeze the grip.
+            Let go of it and it goes over your other shoulder. You carry one
+            such gun at a time: another one takes its place, and the old one
+            drops at your feet. To take it from your back, reach across with
+            your gun hand, or over that shoulder with your other hand, and
+            squeeze.
 
 Two hands   Squeeze your other hand's grip under the front of the gun to aim
             with both hands.
@@ -273,9 +274,13 @@ name in it - look a log over before posting it publicly.
   to v159. Each pull of the trigger now presses a button once, however long
   you hold it.
 - A gun you pick up "drops back to the floor", or nothing seems to happen:
-  update to v161 (it comes into your hand). Before v161 it went onto your
-  back without a sign, over your other shoulder, and the next one you picked
-  up took its place: the old one dropped at your feet.
+  update to v162 (it comes into your gun hand, empty or not). Before v161
+  it went onto your back without a sign, over your other shoulder, and the
+  next one you picked up took its place: the old one dropped at your feet.
+- You look down and see a gun at your belt that you can't take: that's the
+  DC-17m's sniper attachment. Take it with your free hand while the DC-17m
+  is in your gun hand. A gun you picked up is on your back, over your other
+  shoulder.
 - Squeezing at your shoulder doesn't take the gun on your back: since v161
   either hand takes it, and it works while you look at that shoulder. Your
   gun hand has to be empty first (let go of its grip), or use the other

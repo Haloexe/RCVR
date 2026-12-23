@@ -173,7 +173,7 @@ static Item g_items[] = {
     { IT_BOOL,   "Fast weapon swap",       "FastWeaponSwap", 0, &g_cfg.fastSwap, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "Holsters: the gun is ready the moment you grab it (skips the game's put-away and draw animations)." },
     { IT_BOOL,   "Picked-up gun to your hand", "PickupToHand", 0, &g_cfg.pickupToHand, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
-      "Holsters: a gun you pick up (point at it, X) while you hold a gun comes straight into your hand. Let go of it and it goes onto your back, over your other shoulder. Off, or with an empty hand: it goes onto your back at once (a clack, and a tick in both hands), as before v161." },
+      "Holsters: a gun you pick up (point at it, X) comes straight into your gun hand, in place of the gun there. An empty hand gets it too: in hold mode it stays in that hand until you squeeze the grip. Let go of it and it goes onto your back, over your other shoulder. Off: it goes onto your back at once (a clack, and a tick in both hands), as before v161." },
     { IT_BOOL,   "Back gun: either hand",  "BackGunEitherHand", 0, &g_cfg.backEitherHand, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "Holsters: the gun on your back (the one you picked up) also comes out when your other hand reaches over its own shoulder and squeezes. It lands in your gun hand, in place of the gun there; that hand's grip keeps it. Off: only the gun hand takes it, reaching across." },
     { IT_BOOL,   "Physical attachments",   "PhysicalAttachments", 0, &g_cfg.physicalAttachments, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,

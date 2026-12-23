@@ -7883,21 +7883,31 @@ static void* InvWeaponOfGroup(int g)
 // holster on his back, that is "I can't pick the guns up - they just drop back to the floor". So (PickupToHand) a gun
 // picked up with a gun in your hand comes into your hand: the game is asked to switch to it, as its own weapon keys
 // would, and once it has, the gun you held is on your body. Let go of it and you see where it lives: it flies over
-// your other shoulder. With an empty hand - or the setting off - it goes onto your back as before, now with the
-// holster's clack and a tick in both hands. Told from a level starting or a savegame loading (which fill the holsters
-// too) by the same commando's inventory having been watched for a couple of seconds first.
+// your other shoulder. Told from a level starting or a savegame loading (which fill the holsters too) by the same
+// commando's inventory having been watched for a couple of seconds first.
+// (v162) With an empty gun hand it comes into that hand as well. A player's video shows why: both times he went for a
+// gun on the floor his gun hand was empty as he pressed X - held out open to the gun, his own gun let go of for it the
+// first time - and v161, as it was, would only have put it on his back with a clack. (The video shows the game's swap
+// too, twice: in one frame the beam on the floor is gone and another - the one he carried - falls from chest height.)
+// So it's taken off your back for you, the way that hand's own squeeze
+// there takes it (Grab - and the weapon spawner). In hold mode it stays in your open hand until you squeeze the grip
+// (nothing lets go of a gun but the grip's release); from then on that grip holds it like any other gun. Only with the
+// setting off, or that hand busy with something else, does it go onto your back, with the holster's clack and a tick
+// in both hands.
 static bool HolstersVisible();
+static bool Grab(int s);
 static bool PickupSteady(void* pawn, int level, void*& forPawn, int& forLevel, int& steady)
 {
     if (!pawn || pawn != forPawn || level != forLevel) { forPawn = pawn; forLevel = level; steady = 0; return false; }
     if (steady < 100000) ++steady;
     return steady >= 8;                                          // (scans: 2 s)
 }
-// Whether it comes into your hand: asked for, the holsters in use and a gun in your hand (none on its way there), and
-// shots in it (the game holds no empty gun).
-static bool PickupToHand(bool setting, bool holsters, bool held, bool wanted, bool hasAmmo, int group)
+// Whether it comes into your gun hand: asked for, the holsters in use, that hand free for it (a gun in it to change
+// for this one, or empty and not busy with something else) with no gun on its way there, and shots in it (the game
+// holds no empty gun).
+static bool PickupToHand(bool setting, bool holsters, bool handFree, bool wanted, bool hasAmmo, int group)
 {
-    return setting && holsters && held && !wanted && hasAmmo && group == 5;
+    return setting && holsters && handFree && !wanted && hasAmmo && group == 5;
 }
 static void Pickup_Got(void* nw, const HSlot& was)
 {
@@ -7913,19 +7923,32 @@ static void Pickup_Got(void* nw, const HSlot& was)
     }
     const bool hasAmmo = WeaponHasAmmo(nw);
     const char* sh = g_cfg.leftHanded ? "right" : "left";
-    if (PickupToHand(g_cfg.pickupToHand, HolstersVisible(), g_rHold, g_rWant != nullptr, hasAmmo, GroupOf(nw))) {
-        DWORD ms = GetTickCount();
-        g_pkWant = nw; g_pkGroup = 5; g_pkUntil = ms + 4000; g_pkNext = ms + 250;   // (a moment for the game's own pick-up to end)
-        if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s - it comes into your hand (Picked-up gun to your hand); let go of it "
-                             "and it goes onto your back, over your %s shoulder", cn, ammo, swap, sh);
-        return;
+    // (an empty gun hand is free for it while a gun of yours is the game's weapon - not a hand signal or the bacta - and
+    // it holds no grenade or droid)
+    const bool handFree = g_rHold || (Holster_On() && !Grenade_Busy(1) && !Scav_HandBusy(1));
+    if (PickupToHand(g_cfg.pickupToHand, HolstersVisible(), handFree, g_rWant != nullptr, hasAmmo, GroupOf(nw))) {
+        if (!g_rHold) {                                          // (v162) an empty gun hand: taken off your back into it
+            if (Grab(SL_BACK)) {
+                if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s - your gun hand was empty: it's put in that hand (Picked-up gun "
+                                     "to your hand)%s; let go of it and it goes onto your back, over your %s shoulder", cn, ammo, swap,
+                                     g_cfg.gripMode == 1 ? "" : ", where it stays unsqueezed until the grip takes hold of it", sh);
+                return;
+            }
+        } else {
+            DWORD ms = GetTickCount();
+            g_pkWant = nw; g_pkGroup = 5; g_pkUntil = ms + 4000; g_pkNext = ms + 250;   // (a moment for the game's own pick-up to end)
+            if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s - it comes into your hand (Picked-up gun to your hand); let go of it "
+                                 "and it goes onto your back, over your %s shoulder", cn, ammo, swap, sh);
+            return;
+        }
     }
     Snd(g_cfg.sndHolster);
     Buzz(1, 1500, 0.03); Buzz(0, 1500, 0.03);
     if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s - it's on your back, over your %s shoulder (%s): an empty gun hand's "
                          "squeeze there takes it", cn, ammo, swap, sh,
                          !hasAmmo ? "it's empty: the game won't hold it" : !g_cfg.pickupToHand ? "Picked-up gun to your hand is off" :
-                         !g_rHold ? "your gun hand was empty" : g_rWant ? "a gun was on its way into your hand" : "the holsters weren't showing just then");
+                         g_rWant ? "a gun was on its way into your hand" : !HolstersVisible() ? "the holsters weren't showing just then" :
+                         "your empty gun hand couldn't take it just then: it held something else, or no gun of yours was out");
 }
 static void ScanInventory()
 {
