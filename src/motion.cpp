@@ -188,6 +188,7 @@ static int  CurSlot();
 static bool HolsterPose(int s, void* weapon, int hand, struct V3& P, struct V3& F, struct V3& R, struct V3& U);
 static void AnchorPose(WeaponCfg* w, float k, struct V3 Pt, struct V3 Ft, struct V3 Rt, struct V3 Ut, FVector& loc, FRotator& rot);
 static bool g_lHold = false;                        // dual pistols + holsters: the other hand holds the second pistol
+static DWORD g_useTapMs = 0;                        // (v161) when X (use) was last pressed - for the log: a press on a pickup
 static const int kSlotOtherHip = 3;                 // (SL_LHIP)
 static bool Reload_GunBar(bool& show, float& fill); // the charge bar on the seated cell
 static void  Scope_Update();                         // sniper scope: is an eye at it (once per frame)
@@ -1948,6 +1949,7 @@ void Motion_PumpInput(void* engine, void* viewport)
                                                              // the left one; physical grenades: arms the one in that hand)
     DualUpdate(dt);
     HoldKey(g_cfg.keyUse,      eX.down);                     // X: use / interact
+    if (eX.pressed) g_useTapMs = GetTickCount() | 1;         // (v161: the log says what a press on a pickup came to - PickupWatch)
     if (eY.pressed)      TapKey(g_cfg.keyMenu);              // Y: pause menu
     if (rcTap) TapKey(g_cfg.keyHeadlamp);                    // right stick click (a tap - held in, it's the RCVR menu): headlamp
     UpdateMelee();
@@ -7793,6 +7795,16 @@ static int    g_inSlot[2] = { -1, -1 };            // holster each hand is in (-
 static float  g_hsYaw = 0.0f;                      // tracking-space yaw of your body (what the holsters hang from)
 static bool   g_hsYawInit = false;
 static float  g_hsYaw0 = 1e9f;                     // recentre basis it was set up for
+static float  g_hsHead = 0.0f;                     // (v161) ...your head's own yaw there, as of the last update
+static float  g_hsBack = 0.0f;                     // (v161) how far g_hsYaw has lately turned after your head - which your body may
+                                                   // not have done (a look at your shoulder): signed, fading (HsBackStep)
+static bool   g_offHeld = false;                   // (v161) hold mode: the gun in your gun hand was taken off your back by your
+                                                   // other hand, whose grip keeps it until the gun hand's own takes over
+static void*  g_pkWant = nullptr;                  // (v161) a gun just picked up, on its way into your hand: the game is asked to
+static int    g_pkGroup = 0;                       // switch to it (the gun you hold stays in your hand until it has)
+static DWORD  g_pkUntil = 0, g_pkNext = 0;
+static void*  g_pkPawn = nullptr;                  // ...whose inventory the scans have been watching, in which level,
+static int    g_pkLevel = -1, g_pkSteady = 0;      // and for how many scans (a level's start or a savegame isn't a pickup)
 struct HRet { void* weapon; double t0; V3 P, F, R, U; bool sounded; };
 static HRet   g_ret[2];                            // a gun flying back to its holster: [1] gun hand, [0] left pistol
 static const double kRetDur = 0.20;
@@ -7863,13 +7875,65 @@ static void* InvWeaponOfGroup(int g)
     }
     return nullptr;
 }
+// (v161) A gun you pick up. The game puts it in your inventory and leaves the gun you hold in your hand (the logs of
+// v147 to v158 show it every time: it never switches to a gun picked up). On a flat screen the new gun shows on the HUD;
+// in VR it went onto your back, behind you, without a sign - and the next one of another kind takes its place, the
+// first dropping at your feet (the game's rule: one such gun at a time; a Geonosian elite's beam - its own class,
+// EliteBeamEnemy - is said to change places with the one you carry every time). To someone who doesn't know of the
+// holster on his back, that is "I can't pick the guns up - they just drop back to the floor". So (PickupToHand) a gun
+// picked up with a gun in your hand comes into your hand: the game is asked to switch to it, as its own weapon keys
+// would, and once it has, the gun you held is on your body. Let go of it and you see where it lives: it flies over
+// your other shoulder. With an empty hand - or the setting off - it goes onto your back as before, now with the
+// holster's clack and a tick in both hands. Told from a level starting or a savegame loading (which fill the holsters
+// too) by the same commando's inventory having been watched for a couple of seconds first.
+static bool HolstersVisible();
+static bool PickupSteady(void* pawn, int level, void*& forPawn, int& forLevel, int& steady)
+{
+    if (!pawn || pawn != forPawn || level != forLevel) { forPawn = pawn; forLevel = level; steady = 0; return false; }
+    if (steady < 100000) ++steady;
+    return steady >= 8;                                          // (scans: 2 s)
+}
+// Whether it comes into your hand: asked for, the holsters in use and a gun in your hand (none on its way there), and
+// shots in it (the game holds no empty gun).
+static bool PickupToHand(bool setting, bool holsters, bool held, bool wanted, bool hasAmmo, int group)
+{
+    return setting && holsters && held && !wanted && hasAmmo && group == 5;
+}
+static void Pickup_Got(void* nw, const HSlot& was)
+{
+    char cn[64] = "?"; UE2_ClassName(nw, cn, sizeof(cn));
+    const int ammo = AmmoTotal(nw);
+    char swap[128] = "";
+    if (was.weapon) snprintf(swap, sizeof(swap), " - in place of the %s you carried, which the game drops at your feet (one such gun at a time)", was.cfg + 3);
+    static int logs = 0;
+    void* pw = PawnWeapon();
+    if (g_rWant == nw || g_spawnWant == nw || pw == nw) {        // the weapon spawner's (it puts it in your hand itself), or out already
+        if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s", cn, ammo, swap);
+        return;
+    }
+    const bool hasAmmo = WeaponHasAmmo(nw);
+    const char* sh = g_cfg.leftHanded ? "right" : "left";
+    if (PickupToHand(g_cfg.pickupToHand, HolstersVisible(), g_rHold, g_rWant != nullptr, hasAmmo, GroupOf(nw))) {
+        DWORD ms = GetTickCount();
+        g_pkWant = nw; g_pkGroup = 5; g_pkUntil = ms + 4000; g_pkNext = ms + 250;   // (a moment for the game's own pick-up to end)
+        if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s - it comes into your hand (Picked-up gun to your hand); let go of it "
+                             "and it goes onto your back, over your %s shoulder", cn, ammo, swap, sh);
+        return;
+    }
+    Snd(g_cfg.sndHolster);
+    Buzz(1, 1500, 0.03); Buzz(0, 1500, 0.03);
+    if (logs++ < 40) Log("Pickup: %s (%d shots) is yours%s - it's on your back, over your %s shoulder (%s): an empty gun hand's "
+                         "squeeze there takes it", cn, ammo, swap, sh,
+                         !hasAmmo ? "it's empty: the game won't hold it" : !g_cfg.pickupToHand ? "Picked-up gun to your hand is off" :
+                         !g_rHold ? "your gun hand was empty" : g_rWant ? "a gun was on its way into your hand" : "the holsters weren't showing just then");
+}
 static void ScanInventory()
 {
     HOffs* o = HO();
     HSlot old[SL_N]; memcpy(old, g_slots, sizeof(old));
     memset(g_slots, 0, sizeof(g_slots));
     void* pawn = g_viewActor;
-    if (!o || !pawn || IsBadReadPtr((uint8_t*)pawn + o->inv, 4)) return;
+    if (!o || !pawn || IsBadReadPtr((uint8_t*)pawn + o->inv, 4)) { g_pkSteady = 0; g_pkPawn = nullptr; return; }
     void* inv = *(void**)((uint8_t*)pawn + o->inv);
     for (int n = 0; inv && n < 64; ++n) {
         if (IsBadReadPtr(inv, 0x300)) break;
@@ -7905,6 +7969,9 @@ static void ScanInventory()
             Log("Holsters: %s - %s%s", kSlotName[s], g_slots[s].weapon ? g_slots[s].cfg + 3 : "empty",
                 g_slots[s].weapon && !g_slots[s].sm ? " (no model to show)" : "");
         }
+    // (v161) a gun on your back that wasn't there a scan ago, in an inventory watched for a while: picked up
+    if (PickupSteady(pawn, g_levelGen, g_pkPawn, g_pkLevel, g_pkSteady) && g_slots[SL_BACK].weapon && g_slots[SL_BACK].weapon != old[SL_BACK].weapon)
+        Pickup_Got(g_slots[SL_BACK].weapon, old[SL_BACK]);
 }
 
 // ---- where the holsters are: hung from your body, which follows your head's yaw loosely (you can look
@@ -7917,6 +7984,22 @@ static bool HeadPose(Pose& H)
     return true;
 }
 static float WrapPi(float a) { while (a > kPi) a -= 2 * kPi; while (a < -kPi) a += 2 * kPi; return a; }
+// (v161) The holsters' yaw follows your head: 40 degrees of it at once, the rest at 25 degrees a second. That's right when
+// you turn round - and wrong when you only look at your shoulder to find the gun on it: the holsters turn away after your
+// head, the one you look at round behind your neck, and your hand at your real shoulder is out of its reach (worked out
+// for a head on a neck and a hand laid on the shoulder: a look of 70 degrees puts it 21 to 25 cm from that hand, for a
+// reach of 20). Which of the two it was can't be told from the headset. So how far the yaw has lately turned after your
+// head is kept (g_hsBack: signed, fading over kHsBackFade seconds - by then it's taken as a turn of your body), and a
+// squeeze that finds no holster as the body is taken to face is tried again for every way it may still face (HsYawSpan,
+// NearestSlot's wide pass).
+static const float kHsBackFade = 15.0f;
+static float HsBackStep(float back, float turned, float dt)
+{
+    const float lim = 80.0f * kDeg;
+    back += turned;
+    back = back > lim ? lim : back < -lim ? -lim : back;
+    return back * expf(-(dt > 0.0f ? dt : 0.0f) / kHsBackFade);
+}
 static void UpdateHolsterYaw(float dt, const Pose& H)
 {
     float yaw0, pos0[3]; VR_RecenterBasis(yaw0, pos0);
@@ -7925,7 +8008,9 @@ static void UpdateHolsterYaw(float dt, const Pose& H)
     if (len(f) < 0.3f) f = v3(H.U.x, H.U.y, 0.0f);          // looking straight down: the top of the head points forward
     if (len(f) < 0.1f) return;
     float hy = atan2f(f.y, f.x);
-    if (!g_hsYawInit) { g_hsYaw = hy; g_hsYawInit = true; return; }
+    g_hsHead = hy;
+    if (!g_hsYawInit) { g_hsYaw = hy; g_hsYawInit = true; g_hsBack = 0.0f; return; }
+    const float was = g_hsYaw;
     float d = WrapPi(hy - g_hsYaw), lim = 40.0f * kDeg;
     if (d > lim) g_hsYaw += d - lim; else if (d < -lim) g_hsYaw += d + lim;
     if (g_inSlot[0] < 0 && g_inSlot[1] < 0) {                // don't pull a holster away from a hand reaching into it
@@ -7934,9 +8019,27 @@ static void UpdateHolsterYaw(float dt, const Pose& H)
         if (fabsf(d) > 8.0f * kDeg) g_hsYaw += d > step ? step : d < -step ? -step : d;
     }
     g_hsYaw = WrapPi(g_hsYaw);
+    g_hsBack = HsBackStep(g_hsBack, WrapPi(g_hsYaw - was), dt);
 }
-// A holster's grab point (where the gun's handle is) and the gun's axes there (barrel F, right R, top U),
-// in tracking space.
+// A holster's grab point (where the gun's handle is) for a body facing `yaw` (tracking space). The holsters hang from
+// your headset, and your eyes swing round your neck as your head turns (kHsNeck in front of the point it turns about, as
+// the attachments' and the grenades' frame has it): that swing is taken out (v161), so a turn of your head alone leaves
+// them where they are. With your head the way your body faces, the point is where it always was.
+static const float kHsNeck = 0.08f;
+static V3 SlotPointAt(int s, const Pose& H, float yaw)
+{
+    float c = cosf(yaw), sn = sinf(yaw);
+    V3 fwd = v3(c, sn, 0), right = v3(-sn, c, 0), up = v3(0, 0, 1);
+    V3 base = add(H.pos, mul(sub(fwd, v3(cosf(g_hsHead), sinf(g_hsHead), 0)), kHsNeck));
+    float side = g_cfg.leftHanded ? -1.0f : 1.0f;            // the gun hand's side
+    if (s == SL_HIP || s == SL_LHIP) {
+        float sd = s == SL_HIP ? side : -side;
+        return add(base, add(add(mul(fwd, g_cfg.holsterHipFwd), mul(right, sd * g_cfg.holsterHipSide)), mul(up, -g_cfg.holsterHipDown)));
+    }
+    float sd = s == SL_RIFLE ? side : -side;
+    return add(base, add(add(mul(fwd, -g_cfg.holsterShBack), mul(right, sd * g_cfg.holsterShSide)), mul(up, -g_cfg.holsterShDown)));
+}
+// ...and the gun's axes there (barrel F, right R, top U), as your body is taken to face.
 static bool SlotFrame(int s, V3& P, V3& F, V3& R, V3& U)
 {
     Pose H;
@@ -7944,14 +8047,12 @@ static bool SlotFrame(int s, V3& P, V3& F, V3& R, V3& U)
     float c = cosf(g_hsYaw), sn = sinf(g_hsYaw);
     V3 fwd = v3(c, sn, 0), right = v3(-sn, c, 0), up = v3(0, 0, 1);
     float side = g_cfg.leftHanded ? -1.0f : 1.0f;            // the gun hand's side
+    P = SlotPointAt(s, H, g_hsYaw);
     if (s == SL_HIP || s == SL_LHIP) {
-        float sd = s == SL_HIP ? side : -side;
-        P = add(H.pos, add(add(mul(fwd, g_cfg.holsterHipFwd), mul(right, sd * g_cfg.holsterHipSide)), mul(up, -g_cfg.holsterHipDown)));
         F = norm(add(mul(up, -1.0f), mul(fwd, 0.20f)));      // barrel down the thigh, a little forward
         U = norm(sub(fwd, mul(F, dot(fwd, F))));             // sights forward, grip back: ready to draw
     } else {
         float sd = s == SL_RIFLE ? side : -side;
-        P = add(H.pos, add(add(mul(fwd, -g_cfg.holsterShBack), mul(right, sd * g_cfg.holsterShSide)), mul(up, -g_cfg.holsterShDown)));
         F = norm(add(add(mul(up, -0.85f), mul(right, -sd * 0.45f)), mul(fwd, -0.10f)));   // muzzle down across your back
         V3 back = mul(fwd, -1.0f);
         U = norm(sub(back, mul(F, dot(back, F))));           // top of the gun away from your back
@@ -7960,18 +8061,64 @@ static bool SlotFrame(int s, V3& P, V3& F, V3& R, V3& U)
     return true;
 }
 static float SlotRadius(int s) { return g_cfg.holsterRadius * ((s == SL_RIFLE || s == SL_BACK) ? 1.25f : 1.0f); }
-static int NearestSlot(int hand, V3 p)
+// (v161) The ways your body may face just now, as offsets from g_hsYaw (lo <= 0 <= hi): back to where it faced before
+// the yaw turned after your head (g_hsBack), and on to where your head faces (it may have turned with it already).
+static void HsYawSpan(float& lo, float& hi)
+{
+    const float d = WrapPi(g_hsHead - g_hsYaw), a = -g_hsBack;
+    lo = fminf(0.0f, fminf(a, d)); hi = fmaxf(0.0f, fmaxf(a, d));
+}
+// How near p is to holster s (metres), as your body is taken to face - `wide`: at the nearest it comes for any of those
+// ways. (A shoulder's other ways only for a hand at the shoulder's own height, within kHsWideUp: they pass in front of
+// your chest and your face after a turn of your body, and what's there - the grenades 13 cm and more below a shoulder's
+// holster, a droid on your face - is not to be a gun's.)
+static const float kHsWideUp = 0.10f;
+static bool SlotDist(int s, V3 p, bool wide, float& out)
+{
+    Pose H;
+    if (!g_hsYawInit || !HeadPose(H)) return false;
+    const V3 P0 = SlotPointAt(s, H, g_hsYaw);
+    float best = len(sub(p, P0));
+    if (wide && (s == SL_HIP || s == SL_LHIP || fabsf(p.z - P0.z) <= kHsWideUp)) {
+        float lo, hi; HsYawSpan(lo, hi);
+        int n = (int)ceilf((hi - lo) / (7.5f * kDeg));
+        if (n > 24) n = 24;
+        for (int k = 0; k <= n && n > 0; ++k) {
+            float d = len(sub(p, SlotPointAt(s, H, g_hsYaw + lo + (hi - lo) * (float)k / (float)n)));
+            if (d < best) best = d;
+        }
+    }
+    out = best;
+    return true;
+}
+// The holster p is in (-1: none). `wide` (v161, an empty gun hand's squeeze that found none): for any way your body may
+// face just now (HsYawSpan) - the hip and the other shoulder only: the gun hand's own shoulder is reached from behind,
+// which finds it however the head is turned, and its other ways lie over the chest, where the grenades are.
+static int NearestSlot(int hand, V3 p, bool wide = false, float* dist = nullptr)
 {
     int best = -1; float bd = 1e9f;
     for (int s = 0; s < SL_N; ++s) {
         bool forThisHand = hand == 1 ? s != SL_LHIP : s == SL_LHIP;   // the other hand only draws the second pistol
-        if (!forThisHand) continue;
-        V3 P, F, R, U;
-        if (!SlotFrame(s, P, F, R, U)) return -1;
-        float d = len(sub(p, P));
+        if (!forThisHand || (wide && s == SL_RIFLE)) continue;
+        float d;
+        if (!SlotDist(s, p, wide, d)) return -1;
         if (d < SlotRadius(s) && d < bd) { bd = d; best = s; }
     }
+    if (dist) *dist = bd;
     return best;
+}
+// (v161) Hold mode: whose grip keeps the gun in your gun hand. Taken off your back by your other hand (offHeld), that
+// hand's grip keeps it until the gun hand's own takes over; from then on, and always otherwise, the gun hand's does.
+// Says whether the gun goes back to its holster now. (Toggle mode: a squeeze of the gun hand's grip, as ever.)
+static bool HoldLetsGo(bool& offHeld, bool toggle, bool rDown, bool rPressed, bool rReleased, bool lDown)
+{
+    if (toggle) { offHeld = false; return rPressed; }
+    if (offHeld) {
+        if (rDown) { offHeld = false; return false; }         // your gun hand has it now
+        if (!lDown) { offHeld = false; return true; }         // neither hand holds on to it
+        return false;
+    }
+    return rReleased;
 }
 // Where a gun shown at holster s is now: in the holster, or still on its way back from your hand.
 static bool HolsterPose(int s, void* weapon, int hand, V3& P, V3& F, V3& R, V3& U)
@@ -8074,17 +8221,19 @@ static void Holster_Reset()
     g_ret[0].weapon = g_ret[1].weapon = nullptr;
     g_inSlot[0] = g_inSlot[1] = -1;
     g_lastRifleGroup = 1; g_lastModGroup = 2;
+    g_offHeld = false; g_pkWant = nullptr; g_pkPawn = nullptr; g_pkSteady = 0;
     Module_Reset();
 }
 
 // ---- grabbing and letting go
 static int g_hsLogs = 0;
-static void Grab(int s)
+// Takes the gun at holster s into your gun hand (true), or says there's none to take (a double buzz; false).
+static bool Grab(int s)
 {
     double now = NowSec();
     HSlot& sl = g_slots[s];
     void* target = sl.weapon; int group = sl.group;
-    if (!target) { Buzz(1, 400, 0.02); BuzzLater(1, 0.07, 400, 0.02); return; }    // nothing hangs there
+    if (!target) { Buzz(1, 400, 0.02); BuzzLater(1, 0.07, 400, 0.02); return false; }    // nothing hangs there
     void* pw = PawnWeapon(); if (!pw) pw = g_weaponActor;
     if (s == SL_RIFLE && target != pw && !WeaponHasAmmo(target)) {
         // That mode is empty: the DC-17m comes out as the blaster. The blaster empty too (the game won't hold an empty
@@ -8103,16 +8252,17 @@ static void Grab(int s)
     if (target != pw && !WeaponHasAmmo(target)) {
         Buzz(1, 400, 0.02); BuzzLater(1, 0.07, 400, 0.02);
         if (g_hsLogs++ < 40) Log("Holsters: %s - that gun is empty", kSlotName[s]);
-        return;
+        return false;
     }
     g_rHold = true; g_hsActT[1] = now; g_ret[1].weapon = nullptr;
+    g_pkWant = nullptr;                                          // (a gun picked up a moment ago: this one instead)
     Snd(g_cfg.sndGrab);
     Buzz(1, 3999, 0.04);
     g_reqGroup = 0;
     if (target == pw && WeaponSettled(pw)) {                     // the gun you already have out: just take it
         g_rWant = nullptr;
         if (g_hsLogs++ < 40) Log("Holsters: took the gun from your %s", kSlotName[s]);
-        return;
+        return true;
     }
     DWORD ms = GetTickCount();
     g_rWant = target; g_rWantMs = ms;
@@ -8124,15 +8274,16 @@ static void Grab(int s)
         // finish first and then ask for this one.
         g_ffTarget = g_cfg.fastSwap ? (void*)1 : nullptr;          // (finish the current switch quickly too)
         if (g_hsLogs++ < 60) Log("Holsters: took the %s gun back while it was being put away - switching back once that's done", kSlotName[s]);
-        return;
+        return true;
     }
     if (RefusesSwitch(pw)) {                                      // mid knife swing / grenade throw: the game would refuse now
         if (g_hsLogs++ < 60) Log("Holsters: took the %s gun during a %s - it comes out as soon as that's done", kSlotName[s], UE2_StateName(pw));
-        return;
+        return true;
     }
     bool ok = RequestSwitch(group);
     g_reqNextMs = ms + 150;
     if (g_hsLogs++ < 60) Log("Holsters: took the %s gun (group %d) - %s", kSlotName[s], group, ok ? "the game is switching to it" : "SwitchWeapon NOT found");
+    return true;
 }
 static void LetGo(int hand)
 {
@@ -8144,11 +8295,31 @@ static void LetGo(int hand)
         HRet& r = g_ret[hand];
         r.weapon = g_weaponActor; r.t0 = now; r.P = P; r.F = F; r.R = R; r.U = U; r.sounded = false;
     }
-    if (hand == 1) { g_rHold = false; g_rWant = nullptr; g_reqGroup = 0; g_twoHanded = false; }
+    if (hand == 1) { g_rHold = false; g_rWant = nullptr; g_reqGroup = 0; g_twoHanded = false; g_offHeld = false; g_pkWant = nullptr; }
     else g_lHold = false;
     g_hsActT[hand] = now;
     Buzz(hand, 1200, 0.015);
     if (g_hsLogs++ < 40) Log("Holsters: %s gun back in its holster", hand == 1 ? "gun hand's" : "second");
+}
+
+// (v161) For the log: an empty gun hand's squeeze that found no holster - how far it was from the nearest gun on your
+// body, and how your head was turned ("the grab at my shoulder does nothing" can be read from it).
+static void GrabMissLog(V3 p)
+{
+    static int logs = 0;
+    if (logs >= 12) return;
+    int best = -1; float bd = 1e9f;
+    for (int s = SL_HIP; s <= SL_BACK; ++s) {
+        float d;
+        if (!g_slots[s].weapon || !SlotDist(s, p, false, d)) continue;
+        if (d < bd) { bd = d; best = s; }
+    }
+    if (best < 0 || bd > 0.60f) return;                           // (nowhere near one: a squeeze for something else)
+    ++logs;
+    float lo, hi; HsYawSpan(lo, hi);
+    Log("Holsters: your empty gun hand squeezed %.0f cm from the gun on your %s (its reach: %.0f cm) - nothing taken. Your head: "
+        "%+.0f degrees from the way your body is taken to face (it may face %+.0f to %+.0f from there)",
+        bd * 100.0f, kSlotName[best], SlotRadius(best) * 100.0f, WrapPi(g_hsHead - g_hsYaw) / kDeg, lo / kDeg, hi / kDeg);
 }
 
 // Once per frame (input pump).
@@ -8162,7 +8333,7 @@ static void Holster_Input(float dt)
         if (r.weapon && !r.sounded && now - r.t0 >= kRetDur) { r.sounded = true; Snd(g_cfg.sndHolster); Buzz(h, 1500, 0.015); }
         if (r.weapon && now - r.t0 > kRetDur + 0.5) r.weapon = nullptr;
     }
-    if (!g_cfg.holsters) { g_rHold = true; g_lHold = false; g_rWant = nullptr; g_inSlot[0] = g_inSlot[1] = -1; return; }
+    if (!g_cfg.holsters) { g_rHold = true; g_lHold = false; g_rWant = nullptr; g_offHeld = false; g_pkWant = nullptr; g_inSlot[0] = g_inSlot[1] = -1; return; }
     if (Menu_IsOpen() || !Holster_On()) {                         // the menu, a turret, the bacta tool...: leave things as they are
         g_inSlot[0] = g_inSlot[1] = -1;
         if (!DualMode()) g_lHold = false;
@@ -8172,32 +8343,137 @@ static void Holster_Input(float dt)
     // ---- gun hand
     Hand& h = g_hand[1];
     int nearR = h.grip.valid ? NearestSlot(1, h.grip.pos) : -1;     // ('near' is a Windows macro)
-    if (!(g_rHold && !g_rWant) && nearR >= 0 && nearR != g_inSlot[1] && g_slots[nearR].weapon) Buzz(1, 600, 0.012);   // a gun here
+    // (v161) An empty hand that's in no holster's reach as your body is taken to face: in one's for any way your body
+    // may face just now? (You looked at your shoulder, and the holsters turned after your head.) Its tick and its
+    // squeeze go by that; what holds the holsters still for a reaching hand (g_inSlot) stays as it was.
+    int reachR = nearR;
+    if (reachR < 0 && !g_rHold && h.grip.valid) reachR = NearestSlot(1, h.grip.pos, true);
+    static int lastReach = -1;
+    if (!(g_rHold && !g_rWant) && reachR >= 0 && reachR != lastReach && g_slots[reachR].weapon) Buzz(1, 600, 0.012);   // a gun here
+    lastReach = reachR;
     g_inSlot[1] = nearR;
-    if (g_rHold) { if ((toggle ? eRGrip.pressed : eRGrip.released) && !Scav_HandBusy(1)) LetGo(1); }
-    else if (eRGrip.pressed && nearR >= 0 && !Grenade_Busy(1) && !Scav_HandBusy(1)) Grab(nearR);
+    // ---- (v161) your other hand at the gun on your back: its squeeze there takes that gun out as well - into your gun
+    // hand, in place of the one it holds. (A hand reaching over its own shoulder is what most take "grab it from your
+    // shoulder" to mean.) After a cell, an attachment or a grenade under that hand: those took the squeeze already.
+    bool offAtBack = false;
+    {
+        Hand& oh = g_hand[0];
+        float dOff = 1e9f;
+        bool at = g_cfg.backEitherHand && g_slots[SL_BACK].weapon && oh.grip.valid &&
+                  SlotDist(SL_BACK, oh.grip.pos, false, dOff) && dOff < SlotRadius(SL_BACK);
+        bool out = CurSlot() == SL_BACK && g_rHold && !g_rWant;      // it's in your hand already
+        bool free = !g_lHold && !Reload_HoldsCell() && !Grenade_Busy(0) && !Module_Busy() && !Scav_HandBusy(0);
+        offAtBack = at && !out && free;
+        static bool was = false;
+        if (offAtBack && !was) Buzz(0, 600, 0.012);                  // a gun here
+        was = offAtBack;
+        if (offAtBack && eLGrip.pressed && !Grenade_Busy(1) && !Scav_HandBusy(1) && Grab(SL_BACK)) {
+            g_offHeld = !toggle && !eRGrip.down;                     // (hold mode, the gun hand not squeezing: this hand's grip keeps it)
+            g_hsActT[0] = now;
+            Buzz(0, 2600, 0.03);
+            static int logs = 0;
+            if (logs++ < 12) Log("Holsters: your other hand took the gun off your back - it's in your gun hand%s",
+                                 g_offHeld ? " for as long as that hand squeezes, until your gun hand's own grip takes it" : "");
+        }
+    }
+    if (g_rHold) {
+        if (HoldLetsGo(g_offHeld, toggle, eRGrip.down, eRGrip.pressed, eRGrip.released, eLGrip.down) && !Scav_HandBusy(1)) LetGo(1);
+    } else if (eRGrip.pressed && !Grenade_Busy(1) && !Scav_HandBusy(1)) {
+        if (reachR >= 0) {
+            if (Grab(reachR) && nearR < 0) {
+                static int logs = 0;
+                if (logs++ < 8) Log("Holsters: (that gun was out of reach as your body is taken to face - your head %+.0f degrees from it; found "
+                                    "for a body facing as it did before your head turned)", WrapPi(g_hsHead - g_hsYaw) / kDeg);
+            }
+        } else if (h.grip.valid) GrabMissLog(h.grip.pos);
+    }
     if (g_rWant) {
         if (g_weaponActor == g_rWant && WeaponSettled(g_rWant)) {
             g_rWant = nullptr; g_reqGroup = 0;
             if (g_hsLogs++ < 60) Log("Holsters: '%s' is out", g_weaponName);
         } else if (GetTickCount() - g_rWantMs > 4000) {
             if (g_hsLogs++ < 40) Log("Holsters: the game didn't switch to that gun - back in its holster");
-            g_rWant = nullptr; g_rHold = false; g_reqGroup = 0;
+            g_rWant = nullptr; g_rHold = false; g_reqGroup = 0; g_offHeld = false;
             Buzz(1, 500, 0.03); BuzzLater(1, 0.08, 500, 0.03);
         }
     }
     // ---- other hand: the second pistol (dual pistols, DC-15s out)
-    if (!DualMode() || !g_slots[SL_LHIP].weapon) { g_lHold = false; g_inSlot[0] = -1; return; }
+    if (!DualMode() || !g_slots[SL_LHIP].weapon) { g_lHold = false; g_inSlot[0] = offAtBack ? SL_BACK : -1; return; }
     Hand& lh = g_hand[0];
     int nearL = lh.grip.valid ? NearestSlot(0, lh.grip.pos) : -1;
     if (!g_lHold && nearL >= 0 && nearL != g_inSlot[0]) Buzz(0, 600, 0.012);
-    g_inSlot[0] = nearL;
+    g_inSlot[0] = nearL >= 0 ? nearL : (offAtBack ? SL_BACK : -1);
     if (g_lHold) { if (toggle ? eLGrip.pressed : eLGrip.released) LetGo(0); }
     else if (eLGrip.pressed && nearL >= 0 && !Reload_HoldsCell() && !Grenade_Busy(0) && !Module_Busy() && !Scav_HandBusy(0)) {
         g_lHold = true; g_hsActT[0] = now; g_ret[0].weapon = nullptr;
         Snd(g_cfg.sndGrab);
         Buzz(0, 3999, 0.035);
         if (g_hsLogs++ < 40) Log("Holsters: second pistol drawn");
+    }
+}
+
+// (v161) For the log: X (use) pressed with a pickup under the game's crosshair (PlayerController.TargetType, TGT_Pickup),
+// what you carried then, and what came of it - so a report of "I can't pick it up" can be read from the log.
+static void PickupWatch(DWORD now)
+{
+    static DWORD seenTap = 0, checkAt = 0, pickSeen = 0;
+    static void* backWas = nullptr; static int ammoWas = -1, logs = 0;
+    void* pc = g_lastPC;
+    if (pc && g_offTargetType > 0 && !IsBadReadPtr((uint8_t*)pc + g_offTargetType, 1) && *((uint8_t*)pc + g_offTargetType) == 6)
+        pickSeen = now | 1;
+    if (g_useTapMs != seenTap) {
+        seenTap = g_useTapMs;
+        if (pickSeen && now - pickSeen < 400 && logs < 30) {
+            ++logs;
+            char tc[64] = "";
+            static int offTgt = -2;
+            if (offTgt == -2) { offTgt = UE2_PropOffsetIn("Controller", "Target"); if (offTgt < 0x28 || offTgt > 0x2000) offTgt = -1; }
+            if (offTgt > 0 && !IsBadReadPtr((uint8_t*)pc + offTgt, 4)) {
+                void* t = *(void**)((uint8_t*)pc + offTgt);
+                if (t && UE2_IsLive(t)) UE2_ClassName(t, tc, sizeof(tc));
+            }
+            const HSlot& b = g_slots[SL_BACK];
+            char carried[96] = "nothing";
+            if (b.weapon) snprintf(carried, sizeof(carried), "%s, %d shots", b.cfg + 3, AmmoTotal(b.weapon));
+            Log("Use (X) with a pickup under the game's crosshair%s%s - on your back: %s; your gun hand: %s", tc[0] ? ": " : "", tc, carried,
+                !Holster_On() ? "(holsters not in use just now)" : g_rHold ? (CurSlot() == SL_BACK ? "holds that gun" : "holds a gun") : "empty");
+            checkAt = (now + 2500) | 1; backWas = b.weapon; ammoWas = AmmoTotal(b.weapon);
+        }
+    }
+    if (checkAt && (int)(now - checkAt) >= 0) {
+        checkAt = 0;
+        void* b = g_slots[SL_BACK].weapon;
+        if (b == backWas) {                                          // (another gun there: Pickup_Got said so)
+            const int a = AmmoTotal(b);
+            if (b && a > ammoWas) Log("Pickup: the gun on your back went from %d to %d shots (the same kind: the game takes its ammo)", ammoWas, a);
+            else Log("Pickup: no other gun on your back since that press (ammo or a grenade - or the game didn't take it)");
+        }
+    }
+}
+
+// (v161) A gun just picked up, on its way into your hand (Pickup_Got): the game is asked to switch to it - again while
+// the gun it has out won't let go (its own pick-up still playing, a knife swing) - and the gun you hold stays in your
+// hand until it has. Off as soon as you let go of that gun or take another (LetGo, Grab). Every game tick.
+static void Pickup_GameTick(DWORD now)
+{
+    if (!g_pkWant) return;
+    void* pw = PawnWeapon();
+    if (pw == g_pkWant) {
+        if (WeaponSettled(pw)) {
+            g_pkWant = nullptr;
+            Snd(g_cfg.sndGrab); Buzz(1, 3999, 0.04);
+            static int logs = 0; if (logs++ < 20) Log("Pickup: it's in your hand");
+        }
+    } else if (!UE2_IsLive(g_pkWant) || g_slots[SL_BACK].weapon != g_pkWant || !g_rHold || g_rWant) g_pkWant = nullptr;
+    else if ((int)(now - g_pkUntil) >= 0) {
+        g_pkWant = nullptr;
+        Snd(g_cfg.sndHolster); Buzz(1, 1500, 0.03); Buzz(0, 1500, 0.03);
+        static int logs = 0; if (logs++ < 10) Log("Pickup: the game didn't switch to it - it's on your back (an empty gun hand's squeeze there takes it)");
+    } else if ((int)(now - g_pkNext) >= 0 && pw && Holster_On() && WeaponSettled(pw) && !RefusesSwitch(pw)) {
+        bool ok = RequestSwitch(g_pkGroup);                        // (Holster_On: a gun of yours is out - not a hand signal, the bacta)
+        g_pkNext = now + 150;
+        if (g_cfg.fastSwap) { g_ffTarget = g_pkWant; g_ffUntil = now + 3000; }
+        static int logs = 0; if (logs++ < 6) Log("Pickup: asked the game for it (%s)", ok ? "SwitchWeapon" : "SwitchWeapon NOT found");
     }
 }
 
@@ -8211,6 +8487,8 @@ static void Holster_GameTick()
     if (g >= 1 && g <= 3 && g != g_lastRifleGroup) { g_lastRifleGroup = g; nextScan = 0; }
     if (g == 2 || g == 3) g_lastModGroup = g;
     if (now >= nextScan) { nextScan = now + 250; ScanInventory(); }
+    PickupWatch(now);
+    Pickup_GameTick(now);
     Module_GameTick();
     if (g_reqGroup && g_rWant) {
         // The switch hasn't started yet (we're waiting for the game's own switch, a knife swing or a grenade throw
@@ -9862,6 +10140,7 @@ void Motion_OnObjectsFreed()
     if (levelGone || dead(g_attachAsked)) g_attachAsked = nullptr;
     if (levelGone || dead(g_spawnPC)) g_spawnPC = nullptr;
     if (dead(g_spawnWant)) g_spawnWant = nullptr;
+    if (dead(g_pkWant)) g_pkWant = nullptr;
     for (int i = 0; i < g_numWcfg; ++i) {
         WeaponCfg& w = g_wcfg[i];
         if (!levelGone && !dead(w.sm)) continue;

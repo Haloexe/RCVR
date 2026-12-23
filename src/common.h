@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v160"
+#define RCVR_VERSION "v161"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -171,6 +171,10 @@ struct Config {
                                        // DC-17m over the shoulder, a picked-up weapon over the other shoulder)
     int   gripMode           = 0;      // 0 = hold the grip to keep the gun, 1 = squeeze once to grab, again to let go
     bool  fastSwap           = true;   // skip the game's put-away / draw animations when you take a gun
+    bool  pickupToHand       = true;   // (v161) a gun you pick up with a gun in your hand comes into your hand (the game is asked to
+                                       // switch to it); off: it goes onto your back, as before v161 - and as it does for an empty hand
+    bool  backEitherHand     = true;   // (v161) the gun on your back comes out for your other hand's squeeze there too (into your
+                                       // gun hand); off: only the gun hand takes it, as before v161
     float holsterHipFwd = 0.05f, holsterHipSide = 0.20f, holsterHipDown = 0.60f;          // metres from your headset
     float holsterShBack = 0.12f, holsterShSide = 0.17f, holsterShDown = 0.15f;            // (body frame: forward, side, down)
     float holsterRadius      = 0.16f;  // metres: how close the hand must be (shoulders 1.25x)

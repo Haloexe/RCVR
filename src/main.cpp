@@ -205,6 +205,8 @@ void LoadConfig(const char* ini)
     c.holsters           = IniBool (ini, "Holsters",           c.holsters);
     c.gripMode           = IniInt  (ini, "GripMode",           c.gripMode);
     c.fastSwap           = IniBool (ini, "FastWeaponSwap",     c.fastSwap);
+    c.pickupToHand       = IniBool (ini, "PickupToHand",       c.pickupToHand);
+    c.backEitherHand     = IniBool (ini, "BackGunEitherHand",  c.backEitherHand);
     c.holsterHipFwd      = IniFloat(ini, "HolsterHipForward",  c.holsterHipFwd);
     c.holsterHipSide     = IniFloat(ini, "HolsterHipSide",     c.holsterHipSide);
     c.holsterHipDown     = IniFloat(ini, "HolsterHipDown",     c.holsterHipDown);
