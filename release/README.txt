@@ -72,7 +72,8 @@ FIRST TIME IN
   fill your headset.
 - Looks blurry? Raise "Headset resolution" in the RCVR menu (VIEW). It makes
   the game draw each eye bigger than its window: 200% is twice as wide and
-  twice as tall. Higher works the graphics card harder.
+  twice as tall. It goes up to 500% and multiplies the resolution picked in
+  the game's options. Higher works the graphics card harder.
 - Face forward and press F6 to recenter (or "Recenter view" in the RCVR
   menu). Recenter standing up if you play standing.
 - Hold the right thumbstick in for about a second to open the RCVR menu (or
@@ -97,10 +98,20 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
   Right stick click .... headlamp / night vision
   Left stick ........... move
   Left stick click ..... crouch
+  Left stick held in
+   + flick right stick . squad orders (the game's F1 to F4):
+                         up    Search & Destroy (F1)
+                         left  Form Up (F2)
+                         right Secure Position (F3)
+                         down  Recall (F4)
+                         For an order on a marked spot (a door, a sniper
+                         post), point at it and press X.
   Left trigger ......... throw a grenade (arms one you hold in that hand)
   Left grip ............ brace the gun with both hands; take a cell, a
                          grenade or an attachment from your chest
-  X .................... use / interact (get on and off turrets)
+  X .................... use / interact (get on and off turrets; pick up a
+                         gun: point your gun hand at it, the crosshair turns
+                         cyan)
   Y .................... pause menu
   Hold right stick in .. RCVR menu (about a second; again to close it)
   Punch or slash with your free hand: the wrist knife.
@@ -150,6 +161,15 @@ Holsters    Your pistol is on your gun-hand hip, the DC-17m over your
             gun-hand shoulder, and a gun you picked up over the other
             shoulder. Reach there and squeeze the gun hand's grip to draw;
             let go to holster it.
+
+Picking a   Point your gun hand at a gun on the floor and press X. It comes
+gun up      into your gun hand, in place of the gun there. An empty hand gets
+            it too: it stays in your open hand until you squeeze the grip.
+            Let go of it and it goes over your other shoulder. You carry one
+            such gun at a time: another one takes its place, and the old one
+            drops at your feet. To take it from your back, reach across with
+            your gun hand, or over that shoulder with your other hand, and
+            squeeze.
 
 Two hands   Squeeze your other hand's grip under the front of the gun to aim
             with both hands.
@@ -214,14 +234,19 @@ name in it - look a log over before posting it publicly.
   puts it back. Lowering it doesn't fix a doubled HUD. Since v143 your
   shots and crosshair stay on the gun's barrel at any setting.
 - The game's Helmet option works in VR (since v147): on, the HUD is on the
-  helmet's 3D visor; off, the plain HUD. "HUD size" and "HUD height" (VIEW)
-  size and raise the visor too (since v148; 84 is its own size). If the
-  visor looks doubled, turn off "Game's helmet visor" in the RCVR menu
-  (VIEW): the HUD is then drawn flat in the middle of your view, whatever
-  the option.
+  helmet's 3D visor; off, the plain HUD. "Visor size" and "HUD height"
+  (VIEW) size and raise the visor (84 is its own size). If the visor looks
+  doubled, turn off "Game's helmet visor" in the RCVR menu (VIEW): the HUD
+  is then drawn flat in the middle of your view, whatever the option.
+- The visor looks small, its rim floating round the middle of your view:
+  since v160 it has its own size, "Visor size" (VIEW, 100 to start).
+  Before v160 "HUD size" sized it, and that starts at 55, which drew the
+  visor at about half its size. "HUD size" now sizes only the flat HUD.
 - A gun sits wrong in your hand: press F12 (or "Calibrate held gun" in the
-  RCVR menu, WEAPONS), move and turn it with the sticks, and press F12 again
-  to save it for that gun. Since v150 your aim turns with it: the gun shoots
+  RCVR menu, WEAPONS), move and turn it with the sticks, then hold the right
+  stick in for a second (or press F12 again) to save it for that gun and get
+  your buttons back. "Reset held gun to defaults" undoes it. Before v164 only
+  F12 on the keyboard ended it. Since v150 your aim turns with it: the gun shoots
   where its barrel points ("Aim follows the gun's angle" in the same part of
   the menu).
 - A bolt's streak shows behind your gun as you fire: raise "Bolts out of
@@ -256,6 +281,21 @@ name in it - look a log over before posting it publicly.
   line says why; Alt+Tab to the game, or click it on the desktop.
 - Opening the weapon spawner (the - key) also shrinks the HUD: update to
   v158. It sets the game's own ShrinkHUD on that key aside while it runs.
+- A menu button acts several times (the game saved again and again): update
+  to v159. Each pull of the trigger now presses a button once, however long
+  you hold it.
+- A gun you pick up "drops back to the floor", or nothing seems to happen:
+  update to v163 (it comes into your gun hand, empty or not). Before v161
+  it went onto your back without a sign, over your other shoulder, and the
+  next one you picked up took its place: the old one dropped at your feet.
+- You look down and see a gun at your belt that you can't take: that's the
+  DC-17m's sniper attachment. Take it with your free hand while the DC-17m
+  is in your gun hand. A gun you picked up is on your back, over your other
+  shoulder.
+- Squeezing at your shoulder doesn't take the gun on your back: since v161
+  either hand takes it, and it works while you look at that shoulder. Your
+  gun hand has to be empty first (let go of its grip), or use the other
+  hand. A double buzz means that gun has no shots left.
 - The game's arrow doesn't follow the laser: move the dot a little (after
   the stick, the laser takes the mouse back once the dot moves). If it still
   doesn't, use the sticks and A, and send the log.

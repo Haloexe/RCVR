@@ -8,10 +8,11 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v158"
+#define RCVR_VERSION "v164"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
+float RCVR_ParseFloat(const char* s, float d);     // main.cpp: a number from rcvr.ini ("" or no number: d)
 
 // ---------------------------------------------------------------- config
 struct Config {
@@ -27,7 +28,7 @@ struct Config {
     float ipdScale           = 1.0f;   // multiplier on the headset IPD (stereo strength)
     bool  exactProjection    = false;   // render each eye with the headset's exact frustum, filling the whole image (ignores ViewTrim)
     float viewTrim           = 1.0f;   // image magnification in the headset: >1 zoom in, <1 zoom out (Home/End adjust live)
-    float renderScale        = 1.0f;   // "Headset resolution": the game draws each eye this many times its back buffer's size (1-3)
+    float renderScale        = 1.0f;   // "Headset resolution": the game draws each eye this many times its back buffer's size (1-5)
     float gameFov            = 0.0f;   // 0 = auto-detect from the game's projection matrix; otherwise horizontal FOV in degrees
     float forceFov           = -1.0f;  // <0 = automatic (widen the game FOV to cover the headset), 0 = leave alone, >0 = this horizontal FOV
     // Keys avoid the game's own bindings (F8 = spectator, F9 = quickload, PgUp/PgDn = turn, Home/End = center view).
@@ -88,6 +89,9 @@ struct Config {
     bool  hideGameCrosshair  = true;   // hide the game's head-centred crosshair
     float crosshairSize      = 1.0f;   // crosshair size multiplier
     float hudFov             = 55.0f;  // degrees the game's flat HUD is fitted into (0 = leave it as the game draws it)
+    float visorFov           = 100.0f; // (v160) the game's 3D visor (GameVisor=1, its Visor option on): sized so its HUD spans this
+                                       // many degrees (84 = its own size, 0 = its own size). Before v160 HudFov sized it too: at
+                                       // 55 the whole visor came out at about half its size, its rim round the middle of the view
     float hudUp              = 0.0f;   // degrees the fitted HUD is raised (+) or lowered (-)
     float hudWidth           = 100.0f; // % of the HUD's own width: less pulls its left and right sides in towards the middle
     bool  hands              = true;   // draw gloves on both controllers
@@ -168,6 +172,10 @@ struct Config {
                                        // DC-17m over the shoulder, a picked-up weapon over the other shoulder)
     int   gripMode           = 0;      // 0 = hold the grip to keep the gun, 1 = squeeze once to grab, again to let go
     bool  fastSwap           = true;   // skip the game's put-away / draw animations when you take a gun
+    bool  pickupToHand       = true;   // (v161) a gun you pick up with a gun in your hand comes into your hand (the game is asked to
+                                       // switch to it); off: it goes onto your back, as before v161 - and as it does for an empty hand
+    bool  backEitherHand     = true;   // (v161) the gun on your back comes out for your other hand's squeeze there too (into your
+                                       // gun hand); off: only the gun hand takes it, as before v161
     float holsterHipFwd = 0.05f, holsterHipSide = 0.20f, holsterHipDown = 0.60f;          // metres from your headset
     float holsterShBack = 0.12f, holsterShSide = 0.17f, holsterShDown = 0.15f;            // (body frame: forward, side, down)
     float holsterRadius      = 0.16f;  // metres: how close the hand must be (shoulders 1.25x)
@@ -464,6 +472,8 @@ unsigned Motion_MenuKeysSent();        // motion.cpp: how many times the stick h
 enum { MM_MENU = 1, MM_HOVER = 2, MM_SHOWN = 4, MM_SOURCE = 8, MM_NOARROW = 16, MM_BUSY = 32 };
 int   UE2_MenuMouseOwn(float x, float y);
 void  UE2_MenuMouseRelease();
+bool  UE2_MenuNoRepeat();                       // (v159) the focused menu's repeat of a held button taken away (laser held down)
+float UE2_VisorHudFov();                        // (v160) degrees the HUD on the game's 3D visor spans in this view (Visor size), 0 = not on it
 void  Motion_LaserTick(int hand, unsigned short us);   // ...a tick in that hand
 HWND  RCVR_GameWindow();               // main.cpp: the window the game draws into
 void  Menu_ToggleWeapons();

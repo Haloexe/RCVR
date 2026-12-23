@@ -589,6 +589,11 @@ static void ScreenLaser(bool on, const Hit& hit, const Panel& p, const LaserHand
     if (h.pressed) { ScreenButton(true); if (g_btnDown) Motion_LaserTick(h.hand, 1600); }
     if (!h.down && g_btnDown && Secs() >= g_clickHoldT) ScreenButton(false);
     ClickWaiting(win, h.hand);                       // (v158; after the release above: a trigger let go meanwhile lets go next frame)
+    if (g_btnDown && UE2_MenuNoRepeat()) {           // (v159: one pull, one press - ue2.cpp)
+        static int logs = 0;
+        if (logs++ < 3) Log("Laser: the game's menu was set to press its button again while the trigger is held (its repeat for a "
+                            "held mouse button) - taken away: one pull, one press");
+    }
 }
 
 // ------------------------------------------------------------------ once a frame

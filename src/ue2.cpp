@@ -3031,12 +3031,15 @@ static void __fastcall hkPlayerScene(void* self, void* edx, void* ri)
 // game's, for a 4:3 screen (84 degrees: its HUD spread across it). The headset shows every picture the game draws as if
 // at the normal view's field (124 degrees or so): drawn at its own narrower one the visor came out twice its size, its
 // HUD pushed out to the edges of your view. Drawn at the normal view's field it shows at its own size, as the world round
-// it does. "HUD size" and "HUD height" size and raise it as they do the flat HUD: drawn at a wider field the visor shows
-// smaller, at a narrower one bigger - its HUD spread over HUD size degrees - and seen by a camera turned down by as much
-// it shows higher. (The HUD on it is left as the game lays it out: the visor and its HUD move as one.)
+// it does. "Visor size" and "HUD height" size and raise it as "HUD size" and "HUD height" do the flat HUD: drawn at a wider
+// field the visor shows smaller, at a narrower one bigger - its HUD spread over Visor size degrees - and seen by a camera
+// turned down by as much it shows higher. (The HUD on it is left as the game lays it out: the visor and its HUD move as
+// one.) Visor size is VisorFov (v160; 100 to start). Before v160 "HUD size" sized it too - 55 to start, the flat HUD's
+// size, which drew the whole visor at about half its own size, its rim round the middle of the view.
 typedef void* (__fastcall* ActorScene_t)(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
                                          const FVector* loc, const FRotator* rot, float fov, int flag);
 static ActorScene_t oActorScene = nullptr;
+static float g_visorGameFov = 84.0f;          // the game's own field for its visor's view (its HUD spread across it)
 float VR_NormalFov();
 static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
                                      const FVector* loc, const FRotator* rot, float fov, int flag)
@@ -3046,8 +3049,9 @@ static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, 
         const float kD2R = 3.14159265f / 180.0f;
         float n = VR_NormalFov();
         if (n > 30.0f && n < 170.0f && fov > 10.0f && fov < 170.0f) {
-            // its size: s times its own (its HUD over HUD size degrees, against the game's own field's)
-            float s = 1.0f, want = g_cfg.hudFov;                       // (HUD size 0: as the game lays it out - its own size)
+            g_visorGameFov = fov;
+            // its size: s times its own (its HUD over Visor size degrees, against the game's own field's)
+            float s = 1.0f, want = g_cfg.visorFov;                     // (Visor size 0: as the game lays it out - its own size)
             if (want > 1.0f) {
                 if (want < 20.0f) want = 20.0f;
                 if (want > 150.0f) want = 150.0f;
@@ -3074,16 +3078,26 @@ static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, 
             if ((fabsf(f - lastF) > 0.05f || fabsf(up - lastUp) > 0.05f) && logs < 24) {
                 ++logs; lastF = f; lastUp = up;
                 if (want > 1.0f)
-                    Log("Visor: the game's 3D visor drawn at %.1f degrees - its HUD spread over %.0f degrees (HUD size; %.2f of its own size, "
+                    Log("Visor: the game's 3D visor drawn at %.1f degrees - its HUD spread over %.0f degrees (Visor size; %.2f of its own size, "
                         "which the headset view's %.1f gives - the game's own field %.1f), raised %+.0f degrees (HUD height)",
                         f, want, s, n, fov, up);
                 else Log("Visor: the game's 3D visor drawn at the headset view's %.1f degrees (the game's own: %.1f) - at its own size "
-                         "(HUD size 0)", f, fov);
+                         "(Visor size 0)", f, fov);
             }
             fov = f;
         }
     }
     return oActorScene(self, edx, vp, rt, actor, camActor, loc, rot, fov, flag);
+}
+// (v160) The degrees the HUD on the game's 3D visor spans in this view - Visor size, or the game's own field for it at
+// Visor size 0 (its own size) - while this view's HUD goes onto that visor; 0 when it doesn't (the flat HUD: HUD size).
+// For what's laid out on the HUD's canvas to match the visor: the night vision's window (vr.cpp VR_HudEyeMap).
+float UE2_VisorHudFov()
+{
+    if (!g_visorPass || !g_cfg.gameVisor) return 0.0f;
+    float w = g_cfg.visorFov;
+    if (w <= 1.0f) return g_visorGameFov;
+    return w < 20.0f ? 20.0f : (w > 150.0f ? 150.0f : w);
 }
 
 // ---- the frame effects' motion blur. They keep an accumulator: each picture is blended over the one before it
@@ -4474,6 +4488,30 @@ int UE2_MenuMouseOwn(float x, float y)
         }
     }
     return r;
+}
+
+// (v159) The game's menus press a held button again and again: AMenuBase's mouse-down arms MouseRepeatDelayCurrent with
+// MouseRepeatDelayInitial, and its tick, as that runs out, presses the widget under the mouse again and re-arms it with
+// MouseRepeatDelaySubsequent - until the mouse button is let go, the focus moves or the menu changes (XInterface). Made
+// for a mouse held on a scroll arrow. The laser holds the game's button as long as the trigger is held, and a trigger is
+// held longer than a mouse click: a save slot was saved ten times in a row. While the laser holds the button, the menu
+// with the focus is kept with no repeat waiting (MouseRepeatDelayCurrent 0): one pull, one press. A slider still drags
+// (that's the mouse moving with the button down, not the repeat). True when a repeat was waiting and was taken away.
+bool UE2_MenuNoRepeat()
+{
+    static int off = -2;
+    if (off == -2) {
+        off = UE2_PropOffsetIn("MenuBase", "MouseRepeatDelayCurrent");
+        if (off < 0x28 || off > 0x2000) { off = -1; Log("Menus' mouse: MenuBase.MouseRepeatDelayCurrent not found - a held trigger may press a menu's button again"); }
+    }
+    MenuMouseReady();                                          // (MenuBase found, once - as when the laser takes the mouse)
+    if (off < 0 || !g_clsMenuBase) return false;
+    void* m = g_focusMenu;
+    if (GetTickCount() - g_focusMenuTick > 300 || MenuGone(m)) return false;
+    float* cur = (float*)((uint8_t*)m + off);
+    if (*cur == 0.0f) return false;
+    *cur = 0.0f;
+    return true;
 }
 
 // Just before the menu with the focus draws (DrawMenu): where its canvas starts on the picture and its size are noted -

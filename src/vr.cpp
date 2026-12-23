@@ -431,14 +431,19 @@ bool VR_HudCanvasMap(float W, float H, float& sx, float& sy, float& dy)
 
 // The helmet HUD's canvas in this eye's picture, as HudMoveVerts (VR_HudCanvasMap) and the eye's remap place it: canvas
 // NDC (x, y) -> eye NDC (c0 x + c2, c1 y + c3). For things laid out on the HUD's canvas (the night vision's visor window).
+// With the HUD on the game's 3D visor, the visor's size instead (Visor size, v160: ue2.cpp hkActorScene), so the window
+// matches the visor's glass.
 void VR_HudEyeMap(float c[4])
 {
     float s = 1.0f, sy = 1.0f, up = 0.0f;
-    if (g_active && !VR_InScreenMode() && g_cfg.hudFov > 1.0f && g_gameT > 0.0f && g_gameTv > 0.0f && g_texW && g_texH) {
-        s = tanf(g_cfg.hudFov * 0.5f * kPi / 180.0f) / g_gameT;
-        if (s > 1.0f) s = 1.0f;
+    float fov = UE2_VisorHudFov();
+    const bool onVisor = fov > 1.0f;                     // (the visor can be bigger than the view: its window too)
+    if (!onVisor) fov = g_cfg.hudFov;
+    if (g_active && !VR_InScreenMode() && fov > 1.0f && g_gameT > 0.0f && g_gameTv > 0.0f && g_texW && g_texH) {
+        s = tanf(fov * 0.5f * kPi / 180.0f) / g_gameT;
+        if (s > 1.0f && !onVisor) s = 1.0f;
         sy = s * ((float)g_texW / (float)g_texH) * 0.75f;
-        if (sy > 1.0f) sy = 1.0f;
+        if (sy > 1.0f && !onVisor) sy = 1.0f;
         up = tanf(g_cfg.hudUp * kPi / 180.0f) / g_gameTv;
     }
     c[0] = s; c[1] = sy; c[2] = 0.0f; c[3] = up;
@@ -510,6 +515,7 @@ static bool CreateD3D11()
     return SUCCEEDED(hr);
 }
 
+void RCVR_RenderTooBig(const char* why, float maxScale = 0.0f);   // main.cpp: Headset resolution down a step
 static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
 {
     if (g_rt && g_texW == w && g_texH == h) return true;
@@ -518,10 +524,12 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
     SafeRelease(g_eyeTex[0]);
     SafeRelease(g_eyeTex[1]);
 
-    if (FAILED(dev->CreateRenderTarget(w, h, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &g_rt, nullptr)) ||
-        FAILED(dev->CreateOffscreenPlainSurface(w, h, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &g_sys, nullptr))) {
-        Log("ERROR: could not create D3D9 copy surfaces %ux%u", w, h);
+    static int errs = 0;
+    if (FAILED(dev->CreateRenderTarget(w, h, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &g_rt, nullptr))) {
+        g_rt = nullptr;
+        if (errs++ < 6) Log("ERROR: could not create D3D9 copy surfaces %ux%u", w, h);
         ReleaseD3D9Surfaces();
+        RCVR_RenderTooBig("the copy each eye is taken from couldn't be made");
         return false;
     }
 
@@ -533,7 +541,10 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     for (int e = 0; e < 2; ++e)
         if (FAILED(g_d11->CreateTexture2D(&td, nullptr, &g_eyeTex[e]))) {
-            Log("ERROR: could not create D3D11 eye texture");
+            g_eyeTex[e] = nullptr;
+            if (errs++ < 6) Log("ERROR: could not create D3D11 eye texture %ux%u", w, h);
+            ReleaseD3D9Surfaces();                       // (tried again next frame, at the smaller size asked for here)
+            RCVR_RenderTooBig("an eye's texture couldn't be made");
             return false;
         }
 
@@ -546,7 +557,7 @@ static bool EnsureResources(IDirect3DDevice9* dev, UINT w, UINT h)
         float du = fminf(g_bounds[0].uMax, 1.0f) - fmaxf(g_bounds[0].uMin, 0.0f), dv = fminf(g_bounds[0].vMax, 1.0f) - fmaxf(g_bounds[0].vMin, 0.0f);
         if (ExactOn() && g_cfg.stereoMode != 0) du = dv = 1.0f;
         UINT uw = (UINT)(fmaxf(du, 0.0f) * w + 0.5f), uh = (UINT)(fmaxf(dv, 0.0f) * h + 0.5f);
-        bool low = g_recW && uw < g_recW * 8 / 10 && g_cfg.renderScale < 2.99f;
+        bool low = g_recW && uw < g_recW * 8 / 10 && g_cfg.renderScale < 4.99f;
         Log("Each eye sees about %ux%u of the %ux%u picture (SteamVR's size for this headset: %ux%u)%s", uw, uh, w, h, g_recW, g_recH,
             low ? " - \"Headset resolution\" in the RCVR menu (VIEW) draws it bigger" : "");
     }
@@ -885,6 +896,12 @@ static bool KeyPressed(int vk)
     return edge;
 }
 
+// GPU frame sharing off, or not possible here: each eye goes through the game's own 2 GB of memory (v164: 300% at most).
+static void SysPathLimit()
+{
+    if (!g_devEx || !g_cfg.gpuShare || (g_shTried && !g_shOn))
+        RCVR_RenderTooBig("without GPU frame sharing every eye goes through the game's own memory", 3.0f);
+}
 static bool CopyBackbufferTo(IDirect3DDevice9* dev, int eye, bool opaqueAlpha)
 {
     IDirect3DSurface9* bb = nullptr;
@@ -892,8 +909,17 @@ static bool CopyBackbufferTo(IDirect3DDevice9* dev, int eye, bool opaqueAlpha)
     D3DSURFACE_DESC d;
     bb->GetDesc(&d);
 
-    bool ok = false;
-    if (EnsureResources(dev, d.Width, d.Height) &&
+    // (v164: the copy in system memory only once a frame has to go through it. It's the whole picture, in the game's own
+    // 2 GB - some 180 MB at the biggest Headset resolutions - and was always made, though GPU frame sharing never uses it.)
+    bool ok = false, res = EnsureResources(dev, d.Width, d.Height);
+    SysPathLimit();
+    if (res && !g_sys && FAILED(dev->CreateOffscreenPlainSurface(g_texW, g_texH, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &g_sys, nullptr))) {
+        g_sys = nullptr; res = false;
+        static int errs = 0;
+        if (errs++ < 6) Log("ERROR: no memory for the system-memory copy of the picture (%ux%u)", g_texW, g_texH);
+        RCVR_RenderTooBig("there's no memory for its copy");
+    }
+    if (res &&
         SUCCEEDED(dev->StretchRect(bb, nullptr, g_rt, nullptr, D3DTEXF_NONE)) &&   // resolves MSAA / converts format
         SUCCEEDED(dev->GetRenderTargetData(g_rt, g_sys))) {
         D3DLOCKED_RECT lr;
@@ -983,7 +1009,7 @@ ID3D11DeviceContext* VR_D3D11Context() { return g_ctx; }
 vr::IVROverlay*      VR_OverlayIface() { return g_active ? g_ovl : nullptr; }
 bool* VR_TrackingFlag() { return &g_tracking; }
 void  VR_Recenter() { g_recenterPending = true; g_placeScreen = true; }
-void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop)
+void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop, float sideDeg)   // sideDeg: to your right (-: left)
 {
     vr::TrackedDevicePose_t pose;
     g_hmd->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseSeated, 0.0f, &pose, 1);
@@ -994,6 +1020,10 @@ void  VR_PlaceOverlay(vr::VROverlayHandle_t h, float dist, float drop)
         float len = sqrtf(x * x + z * z);
         if (len > 0.1f) { fx = x / len; fz = z / len; }
         px = m[0][3]; py = m[1][3]; pz = m[2][3];
+    }
+    if (sideDeg != 0.0f) {                               // (y up, -z forward: forward (fx, fz)'s right is (-fz, fx))
+        const float c = cosf(sideDeg * kPi / 180.0f), s = sinf(sideDeg * kPi / 180.0f), x = fx * c - fz * s, z = fz * c + fx * s;
+        fx = x; fz = z;
     }
     float Zx = -fx, Zz = -fz, Xx = Zz, Xz = -Zx;
     vr::HmdMatrix34_t t = {{
@@ -1182,6 +1212,13 @@ static void Stats(bool screen)
             }
             if (g_cumGameHave) { prev = g_cumGame; prevMs = g_cumGameMs; havePrev = true; }
             g_paceMs = 0;
+        }
+        if (g_hmd) {                  // (v163) the headset's eye distance, turned on its wheel or set late: followed
+            float ipd = g_hmd->GetFloatTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_UserIpdMeters_Float);
+            if (ipd >= 0.04f && ipd <= 0.09f && fabsf(ipd - g_ipd) > 0.0002f) {
+                Log("Headset IPD now %.1f mm (was %.1f)", ipd * 1000.0f, g_ipd * 1000.0f);
+                g_ipd = ipd;
+            }
         }
         if (g_devEx) {                // what stands in for the game's managed resources (rcvr_ex.h) - logged when it changes
             static LONG last = -1; static int logs = 0;
@@ -1452,6 +1489,17 @@ static bool GameHasFocus()
     if (fg) GetWindowThreadProcessId(fg, &pid);
     return pid == GetCurrentProcessId();
 }
+// A key that changes a setting and saves it: only with the game's window in front (v163). Windows gives RCVR the
+// keyboard's state whichever window has it, so numbers typed on the number pad in another program turned your head's
+// tracking off or flipped it, or changed the zoom, for good - and F11 in a browser put the game in mono.
+static bool KeySetting(int vk)
+{
+    if (!KeyPressed(vk)) return false;
+    if (GameHasFocus()) return true;
+    static int logs = 0;
+    if (logs++ < 3) Log("Key 0x%02X left alone: the game's window isn't in front", vk);
+    return false;
+}
 static void HandleKeys()
 {
     if (KeyPressed(g_cfg.menuKey)) Menu_Toggle();
@@ -1464,31 +1512,31 @@ static void HandleKeys()
         static const char* names[] = { "auto", "always virtual screen", "always VR" };
         Log("Screen mode: %s", names[g_screenOverride]);
     }
-    if (g_cfg.scaleUpKey != g_cfg.menuKey && KeyPressed(g_cfg.scaleUpKey))   { g_cfg.worldScale *= 1.05f; SaveWorldScale(); }
-    if (KeyPressed(g_cfg.scaleDownKey)) { g_cfg.worldScale /= 1.05f; SaveWorldScale(); }
-    if (KeyPressed(g_cfg.stereoKey)) {
+    if (g_cfg.scaleUpKey != g_cfg.menuKey && KeySetting(g_cfg.scaleUpKey))   { g_cfg.worldScale *= 1.05f; SaveWorldScale(); }
+    if (KeySetting(g_cfg.scaleDownKey)) { g_cfg.worldScale /= 1.05f; SaveWorldScale(); }
+    if (KeySetting(g_cfg.stereoKey)) {
         g_cfg.stereoMode = g_cfg.stereoMode == 2 ? 0 : g_cfg.stereoMode == 0 ? 1 : 2;   // both -> mono -> alternate -> both
         g_eye = 0;
         char buf[8]; snprintf(buf, sizeof(buf), "%d", g_cfg.stereoMode);
         WritePrivateProfileStringA("VR", "Stereo", buf, g_iniPath);
         Log("Stereo mode %d: %s (saved)", g_cfg.stereoMode, StereoName());
     }
-    if (KeyPressed(g_cfg.posKey)) {
+    if (KeySetting(g_cfg.posKey)) {
         g_cfg.positionalTracking = !g_cfg.positionalTracking;
         WritePrivateProfileStringA("VR", "PositionalTracking", g_cfg.positionalTracking ? "1" : "0", g_iniPath);
         Log("Head position tracking %s (saved)", g_cfg.positionalTracking ? "ON" : "OFF - rotation only");
     }
-    if (KeyPressed(g_cfg.invPosKey)) {
+    if (KeySetting(g_cfg.invPosKey)) {
         g_cfg.invertPosition = !g_cfg.invertPosition;
         WritePrivateProfileStringA("VR", "InvertPosition", g_cfg.invertPosition ? "1" : "0", g_iniPath);
         Log("Head position direction %s (saved)", g_cfg.invertPosition ? "FLIPPED" : "normal");
     }
-    if (KeyPressed(g_cfg.invRollKey)) {
+    if (KeySetting(g_cfg.invRollKey)) {
         g_cfg.invertRoll = !g_cfg.invertRoll;
         WritePrivateProfileStringA("VR", "InvertRoll", g_cfg.invertRoll ? "1" : "0", g_iniPath);
         Log("Head tilt (roll) direction %s (saved)", g_cfg.invertRoll ? "FLIPPED" : "normal");
     }
-    if (KeyPressed(g_cfg.abKey)) {
+    if (KeySetting(g_cfg.abKey)) {
         static float saved = 0.0f;
         if (g_cfg.viewTrim != 1.0f) { saved = g_cfg.viewTrim; g_cfg.viewTrim = 1.0f; }
         else if (saved > 0.0f)      { g_cfg.viewTrim = saved; }
@@ -1497,7 +1545,7 @@ static void HandleKeys()
             g_cfg.viewTrim == 1.0f ? " (true-to-life angles)" : " (your zoom)", TargetFov());
         if (g_texW) ComputeBounds(false);
     }
-    int trimDir = KeyPressed(g_cfg.zoomInKey) ? 1 : KeyPressed(g_cfg.zoomOutKey) ? -1 : 0;
+    int trimDir = KeySetting(g_cfg.zoomInKey) ? 1 : KeySetting(g_cfg.zoomOutKey) ? -1 : 0;
     if (trimDir) {
         g_cfg.viewTrim *= trimDir > 0 ? 1.03f : 1.0f / 1.03f;
         if (g_cfg.viewTrim < 0.5f) g_cfg.viewTrim = 0.5f;
@@ -2044,6 +2092,7 @@ static bool CaptureGPU(IDirect3DDevice9* dev, int eye, bool viaThread, bool defe
 static bool CaptureTimed(IDirect3DDevice9* dev, int eye, bool opaque);
 static bool CaptureEyeMT(IDirect3DDevice9* dev, int eye)
 {
+    SysPathLimit();
     if (g_sysLocked[eye]) MT_Sync();                 // (still being read: normally done at the start of the frame)
     if (g_rt && !g_sysE[eye] &&
         FAILED(dev->CreateOffscreenPlainSurface(g_texW, g_texH, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &g_sysE[eye], nullptr))) {
