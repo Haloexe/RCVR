@@ -152,6 +152,11 @@ void LoadConfig(const char* ini)
     if (!(c.visorFov >= 0.0f)) c.visorFov = 100.0f; if (c.visorFov > 150.0f) c.visorFov = 150.0f;
     c.hudUp              = IniFloat(ini, "HudUp",              c.hudUp);
     c.hudWidth           = IniFloat(ini, "HudWidth",           c.hudWidth);
+    c.hud3D              = IniBool (ini, "Hud3D",              c.hud3D);
+    c.hudDistance        = IniFloat(ini, "HudDistance",        c.hudDistance);
+    if (!(c.hudDistance >= 0.1f)) c.hudDistance = 0.1f; if (c.hudDistance > 10.0f) c.hudDistance = 10.0f;
+    c.helmetDistance     = IniFloat(ini, "HelmetDistance",     c.helmetDistance);
+    if (!(c.helmetDistance >= 0.1f)) c.helmetDistance = 0.1f; if (c.helmetDistance > 10.0f) c.helmetDistance = 10.0f;
     if (!(c.hudWidth >= 30.0f)) c.hudWidth = 30.0f; if (c.hudWidth > 150.0f) c.hudWidth = 150.0f;
     c.hands              = IniBool (ini, "Hands",              c.hands);
     c.thirdPersonWeapon  = IniBool (ini, "ThirdPersonWeapon",  c.thirdPersonWeapon);
@@ -289,6 +294,9 @@ void LoadConfig(const char* ini)
     c.cullFov            = IniFloat(ini, "CullFOV",            c.cullFov);
     if (c.cullFov != 0.0f && (c.cullFov < 20.0f || c.cullFov > 170.0f)) c.cullFov = 85.0f;
     c.scope              = IniBool (ini, "SniperScope",        c.scope);
+    c.sgPumpLock         = IniBool (ini, "ShotgunPumpLock",    c.sgPumpLock);
+    c.flickerLights      = IniFloat(ini, "FlickerLights",      c.flickerLights);
+    if (!(c.flickerLights >= 0.0f)) c.flickerLights = 0.0f; if (c.flickerLights > 100.0f) c.flickerLights = 100.0f;
     c.animatedGuns       = IniBool (ini, "AnimatedEliteBeam",  c.animatedGuns);
     c.scopeEyeDist       = IniFloat(ini, "ScopeEyeDistance",   c.scopeEyeDist);
     c.scopeField         = IniFloat(ini, "ScopeField",         c.scopeField);
@@ -841,6 +849,7 @@ static HRESULT STDMETHODCALLTYPE hkDrawP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE
 // bowcaster without the magazine bar in the channel on top of it, or that bar alone - and the Wookiee rocket launcher
 // without its revolving drum, or the drum's frame alone, or one of its rockets alone, or the whole drum.
 static bool PartsReady() { return (Art_Ready() & ART_PARTS) != 0; }
+static bool PartMade(int part) { return PartsReady() && g_art.part[part].n > 0; }   // (v165: each part on its own)
 static int  g_hideMag = 0;                 // filter for the next draws: 0 none, 1 no cell, 2 sniper module only, 3 anti-armour module only,
                                            // 4 no heavy repeater (TrandoshanRifle) magazine, 5 the blaster barrel only,
                                            // 6 the blaster model without its barrel (the bare core), 7 the bare core without its cell,
@@ -928,34 +937,34 @@ static bool g_magFiltOff = false;          // the gun's buffers change every fra
 // (another blaster model) - then the barrel simply stays part of the gun (motion.cpp).
 static bool g_barrelCutBad = false, g_barrelSorted = false;
 static int  g_barrelBuilds = 0, g_barrelFound = 0;
-bool RCVR_BarrelCutOK() { return !g_magFiltOff && !g_barrelCutBad && PartsReady(); }
+bool RCVR_BarrelCutOK() { return !g_magFiltOff && !g_barrelCutBad && PartMade(PART_BARREL); }
 // The same for the Trandoshan SMG's clip and latch (filters 8, 10, 11): when they can't be cut out, the SMG is drawn
 // whole, its clip and latch where the model has them (motion.cpp then draws neither apart). Its model is one draw (one
 // material), so each build sees all of it: the first two builds that sort its pieces settle it.
 static bool g_smgCutBad = false;
 static int  g_smgBuilds = 0, g_smgFound = 0;
 static bool IsSmgMode(int mode) { return mode == 8 || mode == 10 || mode == 11; }
-bool RCVR_SmgCutOK() { return !g_magFiltOff && !g_smgCutBad && PartsReady(); }
+bool RCVR_SmgCutOK() { return !g_magFiltOff && !g_smgCutBad && PartMade(PART_SMGCLIP) && PartMade(PART_SMGLATCH); }
 // ...and for the Trandoshan shotgun's slide and barrel assembly (filters 14 - 17): one draw too, settled the same way.
 static bool g_sgCutBad = false;
 static int  g_sgBuilds = 0, g_sgFound = 0;
 static bool IsSgMode(int mode) { return mode >= 14 && mode <= 17; }
-bool RCVR_SgCutOK() { return !g_magFiltOff && !g_sgCutBad && PartsReady(); }
+bool RCVR_SgCutOK() { return !g_magFiltOff && !g_sgCutBad && PartMade(PART_SGSLIDE) && PartMade(PART_SGSHELLS); }
 // ...and the concussion rifle's cell, grip and body (filters 18 - 21).
 static bool g_ccCutBad = false;
 static int  g_ccBuilds = 0, g_ccFound = 0;
 static bool IsCcMode(int mode) { return mode >= 18 && mode <= 21; }
-bool RCVR_CcCutOK() { return !g_magFiltOff && !g_ccCutBad && PartsReady(); }
+bool RCVR_CcCutOK() { return !g_magFiltOff && !g_ccCutBad && PartMade(PART_CCCELL) && PartMade(PART_CCGRIP); }
 // ...and the bowcaster's magazine bar (filters 22, 23).
 static bool g_bcCutBad = false;
 static int  g_bcBuilds = 0, g_bcFound = 0;
 static bool IsBcMode(int mode) { return mode == 22 || mode == 23; }
-bool RCVR_BcCutOK() { return !g_magFiltOff && !g_bcCutBad && PartsReady(); }
+bool RCVR_BcCutOK() { return !g_magFiltOff && !g_bcCutBad && PartMade(PART_BCSHELL); }
 // ...and the rocket launcher's drum (filters 24 - 27).
 static bool g_rlCutBad = false;
 static int  g_rlBuilds = 0, g_rlFound = 0;
 static bool IsRlMode(int mode) { return mode >= 24 && mode <= 27; }
-bool RCVR_RlCutOK() { return !g_magFiltOff && !g_rlCutBad && PartsReady(); }
+bool RCVR_RlCutOK() { return !g_magFiltOff && !g_rlCutBad && PartMade(PART_RLDRUM) && PartMade(PART_RLROCKETS) && PartMade(PART_RLROCKA); }
 static MagFilt* BuildMagFiltImpl(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* ib, IDirect3DVertexBuffer9* vb0, INT base, UINT minV, UINT numV, UINT si, UINT n, int mode);
 static MagFilt* BuildMagFilt(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* ib, IDirect3DVertexBuffer9* vb0, INT base, UINT minV, UINT numV, UINT si, UINT n, int mode)
 {
@@ -1318,8 +1327,13 @@ static HRESULT STDMETHODCALLTYPE DrawIP_Body(IDirect3DDevice9* dev, D3DPRIMITIVE
     }
     return oDrawIP(dev, t, base, minV, numV, si, n);
 }
+// The game's 3D visor is one mesh in two parts: its glass with the HUD's readouts on it (24 triangles) and the helmet's
+// frame (1008). "3D HUD" draws each on its own, so the readouts can show further off than the frame round your face.
+static int g_visorPart = 0;                              // 0 all, 1 its glass only, 2 its frame only
+void RCVR_SetVisorPart(int part) { g_visorPart = part; }
 static HRESULT STDMETHODCALLTYPE hkDrawIP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE t, INT base, UINT minV, UINT numV, UINT si, UINT n)
 {
+    if (g_visorPart && (n <= 64) != (g_visorPart == 1)) return D3D_OK;
     if (!g_watch) return DrawIP_Body(dev, t, base, minV, numV, si, n);
     if (SkipThisDraw(dev, n, numV)) return D3D_OK;
     LightSet saved; bool sw = LightsIn(dev, saved);

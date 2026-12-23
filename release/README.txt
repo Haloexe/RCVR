@@ -130,8 +130,8 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
     a level circle (a lasso) ............ Recall (F4)
   Tap Y twice: Secure Position (F3), where your gun points.
   A short buzz = order given, two short buzzes = sign not recognised.
-  The sticks still work too. Thresholds: "Sign: ..." in the RCVR menu (HANDS)
-  or Sign* in rcvr.ini; each sign is in rcvr.log ("Hand signal").
+  The sticks still work too. Not recognised? "Hand signal settings..." in the
+  RCVR menu (HANDS), or Sign* in rcvr.ini; each sign is in rcvr.log ("Hand signal").
 
   The buttons press the game's own keys. If you changed a key in the game's
   Controls menu (put zoom on the right mouse button, say), the button follows
@@ -235,6 +235,9 @@ name in it - look a log over before posting it publicly.
 - The game stays on a flat screen floating in VR, or there's no VR at all:
   RCVR didn't start VR. Start SteamVR first, then the game. The log says
   "VR_Init failed" when RCVR couldn't find SteamVR.
+- Plain grey gloves, no magazine in your hand or no attachments on your
+  chest, with a texture pack or the SWRC Remaster installed: update to v165.
+  If something is still missing, send the log (its "Game art:" lines).
 - It's blurry: raise "Headset resolution" in the RCVR menu (VIEW). The size
   beside it says "now" once it's in use. The log's "Each eye sees about" line
   says how many pixels each eye gets, against SteamVR's size for your

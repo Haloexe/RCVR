@@ -87,6 +87,7 @@ static void ActRecommended()
 static void ActTracking()  { bool* t = VR_TrackingFlag(); if (t) *t = !*t; }
 static void ActWeaponsPage();
 static void ActBodyCal();
+static void ActSignPage();
 
 static Item g_items[] = {
     { IT_HEADER, "CROSSHAIR" },
@@ -133,8 +134,16 @@ static Item g_items[] = {
       "With the game's Helmet option on (Game's helmet visor): how big the commando's 3D visor is, sized so its HUD spans this much. 100 to start: its rim out round the edges of your view. Bigger puts the rim further out (bring the readouts back in with HUD width), smaller brings the whole visor in round the middle of your view. 84 or 0 = its own size." },
     { IT_FLOAT,  "HUD height",             "HudUp", &g_cfg.hudUp, 0, 0, 1, -20, 20, "%+.0f deg", 1, 0, 0, 0, 0,
       "Raises (+) or lowers (-) the helmet HUD - the game's helmet visor too. Raise it to bring the squad and ammo readouts at the bottom nearer your view." },
+    { IT_BOOL,   "3D HUD and helmet",      "Hud3D", 0, &g_cfg.hud3D, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "On: each eye gets its own view of the HUD and the game's helmet visor, so they float in front of you at a distance you can set, like something real. Off (the default): both eyes see the same picture, as if it were very far away." },
+    { IT_FLOAT,  "3D HUD: readouts' distance", "HudDistance", &g_cfg.hudDistance, 0, 0, 0.05f, 0.1f, 5.0f, "%.2f m", 1, 0, 0, 0, 0,
+      "With 3D HUD on: how far off the HUD's readouts show. If they look double, or your eyes have to cross to read them, raise it." },
+    { IT_FLOAT,  "3D HUD: helmet's distance", "HelmetDistance", &g_cfg.helmetDistance, 0, 0, 0.05f, 0.1f, 5.0f, "%.2f m", 1, 0, 0, 0, 0,
+      "With 3D HUD on: how far off the frame of the game's helmet visor shows (its Visor / Helmet option). Nearer feels more like wearing it." },
     { IT_FLOAT,  "HUD width",              "HudWidth", &g_cfg.hudWidth, 0, 0, 5, 30, 150, "%.0f %%", 1, 0, 0, 0, 0,
       "Brings the HUD's left and right sides in towards the middle of your view (under 100%) or out (over), keeping its height. With the game's helmet visor its readouts move in on the visor: make the visor big enough with Visor size for its edges to go out of view, then bring the readouts in with this." },
+    { IT_FLOAT,  "Flickering lamps",       "FlickerLights", &g_cfg.flickerLights, 0, 0, 10, 0, 100, "%.0f %%", 1, 0, 0, 0, 0,
+      "Broken lamps: the game picks their brightness anew for every picture, so in VR each eye saw its own. Here both eyes see the same light, and it changes slowly. This is how far it swings: 0 = a steady light, 100% = from dark to bright." },
     { IT_CHOICE, "Stereo mode",            "Stereo", 0, 0, &g_cfg.stereoMode, 0, 0, 0, 0, 1, kStereoNames, kStereoVals, 3, 0,
       "Both eyes every frame is best. Mono is fastest." },
     { IT_BOOL,   "Head position tracking (6DoF)", "PositionalTracking", 0, &g_cfg.positionalTracking, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
@@ -210,6 +219,8 @@ static Item g_items[] = {
       "With the DC-15s out, a second one in your left hand: left trigger fires it. No grenades while dual wielding." },
     { IT_BOOL,   "Physical reloading",     "PhysicalReload", 0, &g_cfg.physicalReload, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "Squeeze your free hand's grip at your chest for a new cell, round, magazine or shell and push it into the gun; B ejects or opens it. SMG: push its latch shut after. Shotgun: shells go in its side window; pump every shot with a brisk tug on its handle. Concussion rifle: bring the cell to its seat, then push the barrel back up. Bowcaster: lay the bar in on top." },
+    { IT_BOOL,   "Shotgun: lock the pump", "ShotgunPumpLock", 0, &g_cfg.sgPumpLock, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "Physical reloading. On: with a live shell in the chamber the shotgun's pump stays locked until you fire, so you can't throw a good shell out by accident. Off (the default): a firm pull works it anyway, and the shell comes out." },
     { IT_BOOL,   "Ammo first when reloading", "ReloadFirst", 0, &g_cfg.reloadFirst, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "While the gun in your hand needs reloading (its cell, magazine, round, bar or drum out or empty; the shotgun rolled open or empty) and you have more, your free hand's squeeze at your chest always takes a new one, even on a grenade. Off = the grenade under your hand comes first." },
     { IT_BOOL,   "Bowcaster charged shot", "BowcasterChargedShot", 0, &g_cfg.bcChargedShot, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
@@ -298,20 +309,10 @@ static Item g_items[] = {
       "The game's first-person arms when you give a squad order, hack a panel, set a charge or a mine, or use a bacta dispenser. Off (the default): hidden - your own hands and body stay and nothing floats in front of you. On: the game's animation plays in front of you, as on a flat screen." },
     { IT_BOOL,   "Squad orders by hand signal", "HandSignals", 0, &g_cfg.handSignals, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
       "Hold Y on your free hand, sign with that hand and let go of Y. Two pushes forward: Search & Destroy. Hand up by your face, then down: Form Up. A level circle, like a lasso: Recall. Y tapped twice: Secure Position, where your gun points. Hold Y and press B: pause menu. Off: Y is the pause menu, as before." },
+    { IT_ACTION, "Hand signal settings...", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActSignPage,
+      "How big and how fast each hand signal has to be, if some of yours aren't recognised." },
     { IT_BOOL,   "Orders keep your gun",   "OrderKeepsGun", 0, &g_cfg.orderKeepsGun, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
-      "Squad orders (hand signals, sticks, X on a squad marker) without the game's own hand-signal animation, which puts your gun away for a second and a half (and isn't drawn in VR anyway). Off: as the game does it." },
-    { IT_FLOAT,  "Sign: push speed",        "SignPushSpeed", &g_cfg.signPushSpeed, 0, 0, 0.1f, 0.3f, 3.0f, "%.1f m/s", 1, 0, 0, 0, 0,
-      "Search & Destroy: how fast each of the two pushes forward has to be. Lower it if your pushes aren't seen (rcvr.log: 'Hand signal')." },
-    { IT_FLOAT,  "Sign: push distance",     "SignPushCm", &g_cfg.signPushCm, 0, 0, 1.0f, 2.0f, 30.0f, "%.0f cm", 1, 0, 0, 0, 0,
-      "Search & Destroy: how far forward each push has to go." },
-    { IT_FLOAT,  "Sign: Form Up lowering",  "SignDropCm", &g_cfg.signDropCm, 0, 0, 1.0f, 6.0f, 60.0f, "%.0f cm", 1, 0, 0, 0, 0,
-      "Form Up: how far the hand has to come down." },
-    { IT_FLOAT,  "Sign: Form Up start height", "SignHighCm", &g_cfg.signHighCm, 0, 0, 1.0f, -10.0f, 60.0f, "%.0f cm below eyes", 1, 0, 0, 0, 0,
-      "Form Up: the hand has to start no lower than this below your eyes. More = it can start lower." },
-    { IT_FLOAT,  "Sign: Recall circle",     "SignCircleDeg", &g_cfg.signCircleDeg, 0, 0, 15.0f, 150.0f, 540.0f, "%.0f deg", 1, 0, 0, 0, 0,
-      "Recall: how far round its middle the hand has to go in a level circle, like a lasso (360 = once round), either way." },
-    { IT_FLOAT,  "Sign: double tap",        "SignDoubleTapSec", &g_cfg.signDoubleTapSec, 0, 0, 0.05f, 0.2f, 0.8f, "%.2f s", 1, 0, 0, 0, 0,
-      "Secure Position: the second tap of Y has to come within this long of the first." },
+      "Squad orders (hand signals, sticks, X on a squad marker) without the game's own hand-signal animation, which puts your gun away for a second and a half (and isn't drawn in VR anyway). Off, or with Action animations on: as the game does it." },
     { IT_BOOL,   "Show gloves",            "Hands", 0, &g_cfg.hands, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 },
     { IT_BOOL,   "Commando gloves (game model)", "CommandoGloves", 0, &g_cfg.commandoGloves, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "The game's own textured commando gloves. Off = simple built-in gloves." },
     { IT_BOOL,   "Gun hand wraps the gun", "GunGripHand", 0, &g_cfg.gunGripHand, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, "Gun hand uses the game's grip pose round the gun." },
@@ -379,6 +380,27 @@ static Item g_wItems[] = {
     { IT_ACTION, "Close", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActClose, "The - key or B also closes it." },
 };
 #undef SPAWN
+// ------------------------------------------------------------------ the hand signals' page (from HANDS)
+static Item g_sItems[] = {
+    { IT_HEADER, "SQUAD ORDERS BY HAND SIGNAL" },
+    { IT_BOOL,   "Squad orders by hand signal", "HandSignals", 0, &g_cfg.handSignals, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      "Hold Y on your free hand, sign with that hand and let go of Y. Two pushes forward: Search & Destroy. Hand up by your face, then down: Form Up. A level circle, like a lasso: Recall. Y tapped twice: Secure Position, where your gun points. Hold Y and press B: pause menu. Off: Y is the pause menu, as before." },
+    { IT_FLOAT,  "Push speed",        "SignPushSpeed", &g_cfg.signPushSpeed, 0, 0, 0.1f, 0.3f, 3.0f, "%.1f m/s", 1, 0, 0, 0, 0,
+      "Search & Destroy: how fast each of the two pushes forward has to be. Lower it if your pushes aren't seen (rcvr.log: 'Hand signal')." },
+    { IT_FLOAT,  "Push distance",     "SignPushCm", &g_cfg.signPushCm, 0, 0, 1.0f, 2.0f, 30.0f, "%.0f cm", 1, 0, 0, 0, 0,
+      "Search & Destroy: how far forward each push has to go." },
+    { IT_FLOAT,  "Form Up: lowering",  "SignDropCm", &g_cfg.signDropCm, 0, 0, 1.0f, 6.0f, 60.0f, "%.0f cm", 1, 0, 0, 0, 0,
+      "Form Up: how far the hand has to come down." },
+    { IT_FLOAT,  "Form Up: start height", "SignHighCm", &g_cfg.signHighCm, 0, 0, 1.0f, -10.0f, 60.0f, "%.0f cm below eyes", 1, 0, 0, 0, 0,
+      "Form Up: the hand has to start no lower than this below your eyes. More = it can start lower." },
+    { IT_FLOAT,  "Recall: circle",     "SignCircleDeg", &g_cfg.signCircleDeg, 0, 0, 15.0f, 150.0f, 540.0f, "%.0f deg", 1, 0, 0, 0, 0,
+      "Recall: how far round its middle the hand has to go in a level circle, like a lasso (360 = once round), either way." },
+    { IT_FLOAT,  "Secure Position: double tap",        "SignDoubleTapSec", &g_cfg.signDoubleTapSec, 0, 0, 0.05f, 0.2f, 0.8f, "%.2f s", 1, 0, 0, 0, 0,
+      "Secure Position: the second tap of Y has to come within this long of the first." },
+    { IT_HEADER, "" },
+    { IT_ACTION, "Back to the settings", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ActSettingsPage, "The other RCVR settings (B too)." },
+};
+static const int kNumSItems = sizeof(g_sItems) / sizeof(g_sItems[0]);
 static const int kNumWItems = sizeof(g_wItems) / sizeof(g_wItems[0]);
 static char g_spawnStat[32][32];          // what you have of each entry (refreshed with the page)
 static bool g_spawnPlayer = false;        // in a mission, with a commando to give things to
@@ -386,10 +408,10 @@ static bool g_spawnPlayer = false;        // in a mission, with a commando to gi
 // ------------------------------------------------------------------ state
 static bool g_open = false, g_dirty = true;
 static int  g_sel = 1, g_scroll = 0;
-static int  g_page = 0;                   // 0 settings, 1 weapon spawner, 2 body calibration (T-pose)
+static int  g_page = 0;                   // 0 settings, 1 weapon spawner, 2 body calibration (T-pose), 3 the hand signals
 static Item* g_list = g_items;            // the page's items
 static int  g_count = kNumItems;
-static int  g_pageSel[3] = { 1, 1, 1 }, g_pageScroll[3] = { 0, 0, 0 };
+static int  g_pageSel[4] = { 1, 1, 1, 1 }, g_pageScroll[4] = { 0, 0, 0, 0 };
 static vr::VROverlayHandle_t g_menuOvl = vr::k_ulOverlayHandleInvalid;
 static ID3D11Texture2D* g_menuTex = nullptr;
 static HDC     g_dc = nullptr;
@@ -694,7 +716,7 @@ static void SetPage(int p)
     g_pageSel[g_page] = g_sel; g_pageScroll[g_page] = g_scroll;
     g_page = p;
     LaserForget();
-    g_list = p == 1 ? g_wItems : g_items; g_count = p == 1 ? kNumWItems : kNumItems;
+    g_list = p == 1 ? g_wItems : p == 3 ? g_sItems : g_items; g_count = p == 1 ? kNumWItems : p == 3 ? kNumSItems : kNumItems;
     g_sel = g_pageSel[p]; g_scroll = g_pageScroll[p];
     if (g_sel <= 0 || g_sel >= g_count || g_list[g_sel].type == IT_HEADER) g_sel = 1;
     g_dirty = true;
@@ -702,6 +724,7 @@ static void SetPage(int p)
 static void ActWeaponsPage()  { SetPage(1); }
 static void ActBodyCal()      { SetPage(2); Motion_BodyCalStart(); }
 static void ActSettingsPage() { SetPage(0); }
+static void ActSignPage()     { SetPage(3); }
 template <int N> static void ActSpawn()
 {
     Motion_SpawnRequest(N);
@@ -816,7 +839,7 @@ void Menu_Nav(int dy, int dx, bool select, bool back, int repeat)
         if (select && repeat == 0 && Motion_BodyCalStatus(ln) == 3) { Motion_BodyCalStart(); g_dirty = true; }   // (not mid-T: you're gripping; not straight after)
         return;
     }
-    if (back) { Menu_Toggle(); return; }
+    if (back) { if (g_page == 3) SetPage(0); else Menu_Toggle(); return; }
     if (dy) {
         int s = g_sel;
         do { s += dy; } while (s >= 0 && s < g_count && g_list[s].type == IT_HEADER);

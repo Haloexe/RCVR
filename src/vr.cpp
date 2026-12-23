@@ -429,11 +429,48 @@ bool VR_HudCanvasMap(float W, float H, float& sx, float& sy, float& dy)
     return true;
 }
 
+// "3D HUD" (v166, off to start; by dan4astr on GitHub, issue #6): each eye's own view of the HUD. The eye's place beside
+// the head's, over the HUD's distance (the tangent the HUD is seen shifted by, the other way). False: both eyes alike, as
+// if it were infinitely far off.
+static bool HudEyeTan(float o[3], float dist)
+{
+    o[0] = o[1] = o[2] = 0.0f;
+    const EyeCam& ec = g_eyeCam[g_eye & 1];
+    if (!g_cfg.hud3D || !g_active || VR_InScreenMode() || g_scopePass || g_cfg.stereoMode == 0 || !ec.valid) return false;
+    if (!(dist >= 0.01f) || g_cfg.worldScale < 1.0f || g_cfg.worldSize < 1.0f) return false;
+    const float unit = g_cfg.worldScale * (100.0f / g_cfg.worldSize);   // a real metre in the game's units
+    const float D = (dist < 0.03f ? 0.03f : dist) * unit;
+    const float d[3] = { ec.C[0] - g_headLoc.X, ec.C[1] - g_headLoc.Y, ec.C[2] - g_headLoc.Z };
+    const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(l > 0.0f && l < 0.15f * unit)) return false;                 // (the two not of the same moment: over 15 cm apart)
+    const float k = l / D > 0.4f ? 0.4f / l : 1.0f / D;                // (very near: 22 degrees at most)
+    for (int i = 0; i < 3; ++i) o[i] = d[i] * k;
+    return true;
+}
+// How far to the side the flat HUD goes in this eye's picture (the game's NDC, before the eye's remap).
+float VR_HudEyeShift()
+{
+    float o[3];
+    if (g_gameT <= 0.0f || !HudEyeTan(o, g_cfg.hudDistance)) return 0.0f;
+    const EyeCam& ec = g_eyeCam[g_eye & 1];
+    return -(o[0] * ec.R[0] + o[1] * ec.R[1] + o[2] * ec.R[2]) / g_gameT;
+}
+// How far to move the camera that draws something `depth` units in front of it, drawn `size` times its size.
+bool VR_HudCameraShift(float depth, float size, float dist, FVector& d)
+{
+    d.X = d.Y = d.Z = 0.0f;
+    float o[3];
+    if (size < 0.05f || !HudEyeTan(o, dist)) return false;
+    const float k = depth / size;
+    d.X = o[0] * k; d.Y = o[1] * k; d.Z = o[2] * k;
+    return true;
+}
+
 // The helmet HUD's canvas in this eye's picture, as HudMoveVerts (VR_HudCanvasMap) and the eye's remap place it: canvas
 // NDC (x, y) -> eye NDC (c0 x + c2, c1 y + c3). For things laid out on the HUD's canvas (the night vision's visor window).
 // With the HUD on the game's 3D visor, the visor's size instead (Visor size, v160: ue2.cpp hkActorScene), so the window
 // matches the visor's glass.
-void VR_HudEyeMap(float c[4])
+void VR_HudEyeMap(float c[4], bool atDistance)
 {
     float s = 1.0f, sy = 1.0f, up = 0.0f;
     float fov = UE2_VisorHudFov();
@@ -446,10 +483,11 @@ void VR_HudEyeMap(float c[4])
         if (sy > 1.0f && !onVisor) sy = 1.0f;
         up = tanf(g_cfg.hudUp * kPi / 180.0f) / g_gameTv;
     }
-    c[0] = s; c[1] = sy; c[2] = 0.0f; c[3] = up;
+    const float dx = atDistance ? VR_HudEyeShift() : 0.0f;   // ("3D HUD": this eye's own view of it)
+    c[0] = s; c[1] = sy; c[2] = dx; c[3] = up;
     if (g_remapOn) {
         float kx, ox, ky, oy; RemapCoeffs(g_eye, kx, ox, ky, oy);
-        c[0] = kx * s; c[1] = ky * sy; c[2] = ox; c[3] = oy + ky * up;
+        c[0] = kx * s; c[1] = ky * sy; c[2] = ox + kx * dx; c[3] = oy + ky * up;
     }
 }
 

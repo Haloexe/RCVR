@@ -1808,6 +1808,8 @@ static bool CallKeepingGun(const char* fn)
     if (logs++ < 10 || !ok) Log("Orders: %s %s", fn, ok ? "called directly - no hand-signal animation, the gun stays" : "not found - its key is pressed instead");
     return ok;
 }
+// (Not with "Action animations" on: whoever turned those on wants to see the game's arms give the order.)
+static bool OrdersKeepGun() { return g_cfg.orderKeepsGun && !g_cfg.actionAnims; }
 static bool OrderKeepingGun(int o)
 {
     static const char* const kFn[4] = { "SetStanceOffensive", "SetStanceDefensive", "SquadEngage", "CancelAllMarkers" };
@@ -2199,8 +2201,8 @@ void Motion_PumpInput(void* engine, void* viewport)
         static bool xDirect = false;
         if (eX.pressed) {
             xDirect = false;
-            const uint8_t tt = (g_offTargetType >= 0 && g_lastPC) ? *((uint8_t*)g_lastPC + g_offTargetType) : 0;
-            if (g_cfg.orderKeepsGun && (tt == 4 || tt == 5) && CallKeepingGun("Use")) {
+            const uint8_t tt = (g_offTargetType >= 0 && g_lastPC && UE2_IsLive(g_lastPC)) ? *((uint8_t*)g_lastPC + g_offTargetType) : 0;
+            if (OrdersKeepGun() && (tt == 4 || tt == 5) && CallKeepingGun("Use")) {
                 xDirect = true;
                 static int xl = 0;
                 if (xl++ < 20) Log("Squad marker: %s by X - the gun stays", tt == 4 ? "a squadmate sent to it" : "called off it");
@@ -2235,7 +2237,7 @@ void Motion_PumpInput(void* engine, void* viewport)
     bool bySign = false;
     if (order < 0 && g_sgOrder >= 0) { order = g_sgOrder; bySign = true; }   // ...or a hand signal (Sign_Input)
     if (order >= 0) {
-        const bool direct = g_cfg.orderKeepsGun && OrderKeepingGun(order);   // (the gun stays: no hand-signal animation)
+        const bool direct = OrdersKeepGun() && OrderKeepingGun(order);   // (the gun stays: no hand-signal animation)
         if (!direct) TapKey(g_keyOrder[order]);
         if (!bySign) lclickUsed = true;
         static int ol = 0;
@@ -6826,10 +6828,12 @@ static void Sg_Pump(CellRec* c, double now, float dt)
         if (dt > 0.0f) g_sgVel += (v - g_sgVel) * (1.0f - expf(-dt / 0.03f));
         if (!g_sgFree) {                                                // at rest: a tug pulls it free; a slow shift of
             bool locked = c->chambered && !c->spent;                    // the hand just slides on the handle
+            const bool shut = locked && g_cfg.sgPumpLock;               // ("Shotgun: lock the pump": not at all till it's
+            if (shut) g_sgAnchor = q.x;                                 //  fired, and then it takes a fresh tug)
             const float* tug = locked ? kSgTugLocked : kSgTugFree;
             float d = g_sgAnchor - q.x;                                 // (model units the hand is back of it)
             if (d < 0.0f || now - g_sgHoldT <= kSgSettle) { g_sgAnchor = q.x; d = 0.0f; }   // (settling in: it rests)
-            if (d * mPer >= tug[0] && g_sgVel >= tug[1]) {
+            if (!shut && d * mPer >= tug[0] && g_sgVel >= tug[1]) {
                 float past = d - tug[0] / mPer;                         // free: it follows the hand, from as far as the
                 g_sgFree = true; g_sgAnchor = q.x + (past > 0.3f ? past : 0.3f);   //  hand has pulled it past the tug
                 Buzz(0, 1600, 0.012);
@@ -6864,7 +6868,7 @@ static void Sg_Pump(CellRec* c, double now, float dt)
         Buzz(0, 2600, 0.025); Buzz(1, 1400, 0.015);
         if (c->spent) {                                                 // the spent case out of the top (the game's own effect)
             c->spent = false; g_sgCaseReq = true; c->landAt = now + 0.55;
-        } else if (c->chambered && c->rounds > 0) {                     // a live one in the chamber: it comes out (back in your
+        } else if (c->chambered && c->rounds > 0 && !g_cfg.sgPumpLock) {   // a live one in the chamber: it comes out (back in your
             c->chambered = false; --c->rounds;                          // reserve) - and falls
             V3 L2, U2; SgRollAxes(g, 0.0f, L2, U2);
             V3 P = SgPt(g, 0.0f, kSgEjectPt[0], kSgEjectPt[1], kSgEjectPt[2] + 2.0f);
@@ -8976,7 +8980,7 @@ enum { MOD_SNIPER, MOD_AA, MOD_BL, MOD_N };
 static const char* const kModName[MOD_N] = { "sniper", "anti-armour", "blaster barrel" };
 // Each module's box in the gun model (model units: x forward, y right, z up) - read from the game's own models as it
 // starts (art.cpp's gun parts). The modules are only worn once they're read (ModulesOn, ModulesWorn, BarrelModule).
-static bool ModPartsReady() { return (Art_Ready() & ART_PARTS) != 0; }
+static bool ModPartsReady() { return (Art_Ready() & ART_PARTS) && g_art.part[PART_SNIPER].n > 0 && g_art.part[PART_AA].n > 0; }
 static const float* ModBoxOf(int m)
 {
     static const float none[6] = { 0, 0, 0, 0, 0, 0 };
