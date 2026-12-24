@@ -1661,8 +1661,19 @@ static HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* dev, const RECT* sr
     return hr;
 }
 
+// (v167) The game's vsync (it only applies fullscreen) holds every Present for the monitor: a 60 Hz one holds the
+// headset at 60 frames a second. With VR running SteamVR paces the frames, so it's left out. A flat game keeps it.
+static void NoMonitorVsync(D3DPRESENT_PARAMETERS* pp)
+{
+    if (!pp || !VR_Ready() || pp->PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE) return;
+    pp->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    static bool said = false;
+    if (!said) { said = true; Log("The game's vsync is on: left out in VR (it would hold the headset to the monitor's refresh rate)"); }
+}
+
 static HRESULT STDMETHODCALLTYPE hkReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp)
 {
+    NoMonitorVsync(pp);
     VR_OnDeviceReset();   // our D3DPOOL_DEFAULT surfaces must be gone or Reset fails
     VbbRelease(dev);      // (and the Headset resolution picture: the device's own back buffer and depth buffer go back on)
     HRESULT hr = oReset(dev, pp);
@@ -1677,6 +1688,7 @@ static HRESULT STDMETHODCALLTYPE hkCreateDevice(IDirect3D9* d3d, UINT adapter, D
 {
     static bool inner = false;            // a plain device made from in here (below) through the same hooked vtable
     if (inner) return oCreateDevice(d3d, adapter, type, wnd, flags, pp, out);
+    if (VR_Init()) NoMonitorVsync(pp);
     VbbRelease(nullptr); g_vbbDev = nullptr;   // (a Headset resolution picture of an earlier device: let go)
     static int kind = -1;                 // decided with the first device, kept for any later one: 1 9Ex, 0 plain
     HRESULT hr = E_FAIL;
@@ -1747,7 +1759,7 @@ static HRESULT STDMETHODCALLTYPE hkCreateDevice(IDirect3D9* d3d, UINT adapter, D
         Log("Direct3D device: %s", g_devEx ? "9Ex - the game's managed textures and buffers live on the GPU with a copy in memory (GPU frame sharing)"
                                            : "plain Direct3D 9");
         if (pp->PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE)
-            Log("  NOTE: in-game vsync is on - turn it off, SteamVR paces the frames.");
+            Log("  NOTE: in-game vsync is on (VR isn't running).");
         void* p = PatchVtable(*out, 17, (void*)hkPresent); if (p) oPresent = (Present_t)p;
         void* r = PatchVtable(*out, 16, (void*)hkReset);   if (r) oReset   = (Reset_t)r;
         void* t = PatchVtable(*out, 44, (void*)hkSetTransform); if (t) oSetTransform = (SetTransform_t)t;
