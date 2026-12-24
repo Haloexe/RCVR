@@ -99,6 +99,7 @@ void LoadConfig(const char* ini)
     c.gpuShare           = IniBool (ini, "GpuFrameSharing",    c.gpuShare);
     c.gpuShareWait       = IniBool (ini, "GpuFrameSharingWait", c.gpuShareWait);
     c.lockToRefresh      = IniBool (ini, "LockToRefresh",      c.lockToRefresh);
+    c.monitorLimit       = IniBool (ini, "MonitorLimit",       c.monitorLimit);
     c.screenPace         = IniBool (ini, "ScreenPace",         c.screenPace);
     c.laserPointer       = IniBool (ini, "LaserPointer",       c.laserPointer);
     c.stickWeaponSwitch  = IniBool (ini, "StickWeaponSwitch",  c.stickWeaponSwitch);
@@ -1643,11 +1644,39 @@ static void VbbWatch()
     Log("Headset resolution %.0f%%: the game's device is reset to draw at the new size", s * 100.0f);
 }
 
+// (v168) Fullscreen, a monitor slower than the headset can hold the whole game to its refresh rate even with vsync off:
+// a player's 90 Hz headset ran at 89 frames a second until the device's first reset (a new Headset resolution), and at
+// 60.0 from then on at any size, 100% too, with the time spent waiting for the GPU. So the monitor gets a picture at most
+// every 2.5 of its refreshes: the one before is on the screen by then, and nothing waits for it. The headset gets every
+// frame. In a window (the desktop takes what it wants) and with a monitor as fast as the headset, nothing changes.
+static bool   g_monFull = false;                         // the game is fullscreen
+static float  g_monHz = 0.0f;                            // the monitor's refresh rate (0: not known)
+static double g_monLast = 0.0;                           // the last picture it got
+static void MonitorNote(IDirect3DDevice9* dev, const D3DPRESENT_PARAMETERS* pp)
+{
+    D3DDISPLAYMODE m = {};
+    g_monFull = pp && !pp->Windowed;
+    g_monHz = dev && SUCCEEDED(dev->GetDisplayMode(0, &m)) && m.RefreshRate > 20 ? (float)m.RefreshRate : 0.0f;
+    Log("Monitor: %.0f Hz, the game %s, vsync %s", g_monHz, g_monFull ? "fullscreen" : "in a window",
+        pp && pp->PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE ? "off" : "on");
+}
+static bool MonitorSkips()
+{
+    if (!g_cfg.monitorLimit || !g_monFull || g_monHz <= 0.0f || !VR_Ready() || g_monHz >= VR_HeadsetHz() - 2.0f) return false;
+    static bool said = false;
+    if (!said) { said = true; Log("Monitor: slower than the headset (%.0f Hz) - it gets fewer pictures, the headset every one (MonitorLimit=1)", VR_HeadsetHz()); }
+    const double now = VR_NowMs();
+    if (now - g_monLast < 2500.0 / g_monHz) return true;
+    g_monLast = now;
+    return false;
+}
+
 static HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* dev, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty)
 {
     if (!VR_OnPresent(dev)) return D3D_OK;   // dual rendering: first eye is captured, not shown
-    VbbToWindow(dev);                        // (Headset resolution: the picture into the window's back buffer)
     VbbWatch();
+    if (MonitorSkips()) return D3D_OK;       // (a slow monitor, fullscreen: not this one)
+    VbbToWindow(dev);                        // (Headset resolution: the picture into the window's back buffer)
     double t0 = VR_NowMs();
     HRESULT hr = oPresent(dev, src, dst, wnd, dirty);
     VR_FrameTime(FT_PRESENT, VR_NowMs() - t0);                                     // (the hitch log)
@@ -1679,6 +1708,7 @@ static HRESULT STDMETHODCALLTYPE hkReset(IDirect3DDevice9* dev, D3DPRESENT_PARAM
     HRESULT hr = oReset(dev, pp);
     if (SUCCEEDED(hr)) RCVR_SetC95(g_c95);
     Log("Device Reset -> 0x%08lX (%ux%u)", hr, pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0);
+    if (SUCCEEDED(hr)) MonitorNote(dev, pp);
     if (SUCCEEDED(hr)) { g_rcvrVbb.wantReset = 0; g_rcvrVbb.wantResetAt = 0; g_vbbAwaiting = false; VbbCreate(dev, pp); }
     return hr;
 }
@@ -1760,6 +1790,7 @@ static HRESULT STDMETHODCALLTYPE hkCreateDevice(IDirect3D9* d3d, UINT adapter, D
                                            : "plain Direct3D 9");
         if (pp->PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE)
             Log("  NOTE: in-game vsync is on (VR isn't running).");
+        MonitorNote(*out, pp);
         void* p = PatchVtable(*out, 17, (void*)hkPresent); if (p) oPresent = (Present_t)p;
         void* r = PatchVtable(*out, 16, (void*)hkReset);   if (r) oReset   = (Reset_t)r;
         void* t = PatchVtable(*out, 44, (void*)hkSetTransform); if (t) oSetTransform = (SetTransform_t)t;

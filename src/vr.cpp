@@ -610,6 +610,7 @@ vr::IVRSystem*                 VR_System()   { return g_active ? g_hmd : nullptr
 const vr::TrackedDevicePose_t* VR_Poses()    { return g_allPoses; }
 void  VR_RecenterBasis(float& yaw0, float pos0[3]) { yaw0 = g_yaw0; pos0[0] = g_pos0[0]; pos0[1] = g_pos0[1]; pos0[2] = g_pos0[2]; }
 bool  VR_RecenterValid() { return !g_recenterPending; }
+float VR_HeadsetHz() { return g_hz; }
 bool VR_Ready()    { return g_active; }
 // (v158) The headset on someone's head, as far as SteamVR can tell: false only when it says the headset is idle or in
 // standby (its proximity sensor, or no movement for 10 s). What it can't tell counts as in use. `level` gets its word.

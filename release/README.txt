@@ -67,8 +67,8 @@ FIRST TIME IN
 -------------
 - Menus, loading screens and films show on a big flat screen in front of you.
   Point a controller at it and pull the trigger to click.
-- In the game's video options, pick a high resolution. RCVR widens the game's field of view by itself to
-  fill your headset.
+- In the game's video options, pick a high resolution. RCVR widens
+  the game's field of view by itself to fill your headset.
 - Looks blurry? Raise "Headset resolution" in the RCVR menu (VIEW). It makes
   the game draw each eye bigger than its window: 200% is twice as wide and
   twice as tall. It goes up to 500% and multiplies the resolution picked in
@@ -248,9 +248,8 @@ name in it - look a log over before posting it publicly.
   headset; going past that makes little difference. (Before v149, with the
   game's Bloom or other frame effects on, it sharpened the HUD but not the
   world.)
-- The frame rate sticks at 60, or your monitor's refresh rate: update to v167
-  (it leaves the game's VSync out in VR), or turn VSync off in the game's
-  video options. If it stays, look for VSync or a frame rate limit in your
+- The frame rate sticks at 60, or your monitor's refresh rate: update to v168
+  (fullscreen, the monitor held the headset back). If it stays, look for VSync or a frame rate limit in your
   graphics card's control panel.
 - It stutters: raise the headset's refresh rate (FIRST TIME IN). The log's
   "Perf:" lines every 5 seconds show the frame rate and what took the time.

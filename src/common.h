@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v167"
+#define RCVR_VERSION "v168"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -42,6 +42,7 @@ struct Config {
     bool  gpuShare           = true;   // GPU frame sharing: the game's device is Direct3D 9Ex and each eye goes to SteamVR on the GPU
     bool  gpuShareWait       = false;  // (diagnostic) also wait on the CPU for every eye's copy to finish before handing it over
     bool  lockToRefresh      = false;  // (experimental) at most one frame per headset vsync - halves the frame rate over Link
+    bool  monitorLimit       = true;   // (v168) fullscreen on a monitor slower than the headset: fewer pictures go to the monitor, so it can't hold the headset back
     bool  screenPace         = true;   // the virtual screen (menus) at RCVR's own steady pace, the headset's refresh; SteamVR's
                                        // frame hand-over and wait run on their own thread then
     bool  laserPointer       = true;   // a laser from the controller points and clicks in menus (the RCVR menu and the game's own)
@@ -291,6 +292,7 @@ bool VR_Init();                                 // vr.cpp
 void VR_Shutdown();
 bool VR_IsActive();                             // VR running and head tracking on
 bool VR_Ready();                                // VR running
+float VR_HeadsetHz();                           // the headset's refresh rate (0: not known)
 bool VR_HeadsetInUse(const char** level = nullptr);   // vr.cpp (v158): false only when SteamVR says the headset is idle / in standby
 bool VR_InputAvailable();                       // vr.cpp (v158): false while SteamVR gives the controllers to something else
 void RCVR_BringGameToFront(const char* why);    // motion.cpp (v158): the game's window to the front, for a click or button meant for it
