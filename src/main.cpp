@@ -158,6 +158,8 @@ void LoadConfig(const char* ini)
     if (!(c.hudDistance >= 0.1f)) c.hudDistance = 0.1f; if (c.hudDistance > 10.0f) c.hudDistance = 10.0f;
     c.helmetDistance     = IniFloat(ini, "HelmetDistance",     c.helmetDistance);
     if (!(c.helmetDistance >= 0.1f)) c.helmetDistance = 0.1f; if (c.helmetDistance > 10.0f) c.helmetDistance = 10.0f;
+    c.visorHud           = IniFloat(ini, "VisorHudSize",       c.visorHud);
+    if (!(c.visorHud >= 40.0f)) c.visorHud = 40.0f; if (c.visorHud > 100.0f) c.visorHud = 100.0f;
     if (!(c.hudWidth >= 30.0f)) c.hudWidth = 30.0f; if (c.hudWidth > 150.0f) c.hudWidth = 150.0f;
     c.hands              = IniBool (ini, "Hands",              c.hands);
     c.thirdPersonWeapon  = IniBool (ini, "ThirdPersonWeapon",  c.thirdPersonWeapon);
@@ -271,6 +273,7 @@ void LoadConfig(const char* ini)
     c.grenadeCook        = IniBool (ini, "GrenadeCook",        c.grenadeCook);
     c.grenadeButton      = IniBool (ini, "GrenadeButton",      c.grenadeButton);
     c.grenadeThrowScale  = IniFloat(ini, "GrenadeThrowStrength", c.grenadeThrowScale);
+    if (!(c.grenadeThrowScale >= 0.5f)) c.grenadeThrowScale = 0.5f; if (c.grenadeThrowScale > 5.0f) c.grenadeThrowScale = 5.0f;
     c.grenadeSide        = IniFloat(ini, "GrenadeChestSide",   c.grenadeSide);
     c.grenadeDown        = IniFloat(ini, "GrenadeChestDown",   c.grenadeDown);
     c.grenadeSpacing     = IniFloat(ini, "GrenadeSpacing",     c.grenadeSpacing);

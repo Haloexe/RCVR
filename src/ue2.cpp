@@ -2853,6 +2853,11 @@ static void HudMoveVerts(void* cu, int start)
     if (!(cy > 0.2f * H && cy < 0.8f * H)) cy = 0.5f * H;
     // HUD width (v155): its left and right sides brought in towards the middle (or out), its height as it is
     const float wk = g_cfg.hudWidth > 1.0f && VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass() ? g_cfg.hudWidth * 0.01f : 1.0f;
+    // (v169) On the game's visor its readouts are drawn smaller, towards the middle (Visor readouts' size): with the visor
+    // big enough for its frame to be out of the way, they reached 50 degrees to the sides and 42 up and down - the edge of
+    // a Quest 3's view and past it. HUD width under that size is taken as it is, not on top of it.
+    const float vk = VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass() ? g_cfg.visorHud * 0.01f : 1.0f;
+    const float vw = wk < 0.995f ? fminf(wk, vk) : wk * vk;
     bool onVisor = false;
     if (g_visorPass) {                                       // the HUD drawn onto the game's visor: its own layout
         IDirect3DDevice9* dev = VR_Device();                 // (into the frame effects' texture - not the screen: a level
@@ -2862,7 +2867,7 @@ static void HudMoveVerts(void* cu, int start)
             if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) { offscreen = rt != bb; bb->Release(); }
             rt->Release();
         }
-        if (offscreen && fabsf(wk - 1.0f) < 0.005f) return;   // (as the game lays it out)
+        if (offscreen && fabsf(vw - 1.0f) < 0.005f && fabsf(vk - 1.0f) < 0.005f) return;   // (as the game lays it out)
         onVisor = offscreen;
     }
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
@@ -2876,10 +2881,13 @@ static void HudMoveVerts(void* cu, int start)
         if (nFull++ == 0) Log("Helmet HUD: full-view layer left in place (%.0fx%.0f)", x1 - x0, y1 - y0);
         return;
     }
-    if (onVisor) {                                           // on the visor: only brought in (or out) across it
-        static int logs = 0; static float lastW = -1.0f;
-        if (wk != lastW && logs++ < 6) { lastW = wk; Log("Helmet HUD: its readouts on the game's visor brought to %.0f%% of their width (HUD width)", wk * 100.0f); }
-        for (int i = start; i < n; ++i) { float* p = (float*)(d + (size_t)i * 24); p[0] = cx + (p[0] - cx) * wk; }
+    if (onVisor) {                                           // on the visor: brought in towards its middle
+        static int logs = 0; static float lastW = -1.0f, lastH = -1.0f;
+        if ((vw != lastW || vk != lastH) && logs++ < 6) {
+            lastW = vw; lastH = vk;
+            Log("Helmet HUD: its readouts on the game's visor at %.0f%% of their width, %.0f%% of their height (Visor readouts' size, HUD width)", vw * 100.0f, vk * 100.0f);
+        }
+        for (int i = start; i < n; ++i) { float* p = (float*)(d + (size_t)i * 24); p[0] = cx + (p[0] - cx) * vw; p[1] = cy + (p[1] - cy) * vk; }
         return;
     }
     float sx, sy, dy;

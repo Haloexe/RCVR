@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v168"
+#define RCVR_VERSION "v169"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -98,6 +98,7 @@ struct Config {
     float hudDistance        = 0.6f;   // ...metres off the HUD's readouts show
     float helmetDistance     = 0.15f;  // ...and the 3D visor's own frame
     float hudWidth           = 100.0f; // % of the HUD's own width: less pulls its left and right sides in towards the middle
+    float visorHud           = 80.0f;  // (v169) % of their own size, the readouts on the game's 3D visor (its frame stays where it is)
     bool  hands              = true;   // draw gloves on both controllers
     bool  showBody           = false;  // experimental: your whole commando body under you (head hidden; arms into your gloves)
     int   bodyHands          = 1;      // full body's hands: 1 its own (the guns sized to fit them), 2 its own (guns sized
@@ -193,7 +194,7 @@ struct Config {
                                        // gun hand); off: only the gun hand takes it, as before v161
     float holsterHipFwd = 0.05f, holsterHipSide = 0.20f, holsterHipDown = 0.60f;          // metres from your headset
     float holsterShBack = 0.12f, holsterShSide = 0.17f, holsterShDown = 0.15f;            // (body frame: forward, side, down)
-    float holsterRadius      = 0.16f;  // metres: how close the hand must be (shoulders 1.25x)
+    float holsterRadius      = 0.16f;  // metres: how close the hand must be (shoulders 1.25x; the empty gun hand 1.5x)
     char  sndHolster[96] = "GEN_Sound.Foley_Movement.fol_GEN_wepGrab_02";
     bool  physicalAttachments = true;  // DC-17m: the sniper / anti-armour modules (and the blaster barrel) hang on your chest -
                                        // push one onto the bare core to switch mode, take it off to change again (needs Holsters)
@@ -214,7 +215,7 @@ struct Config {
     bool  grenadeArmTrigger  = true;   // 1 = the trigger arms it (let go unarmed: it goes back); 0 = every let-go throws
     bool  grenadeCook        = false;  // the fuse starts when you arm it (hold it too long and it goes off in your hand)
     bool  grenadeButton      = true;   // left trigger with nothing in that hand: the game's own grenade throw
-    float grenadeThrowScale  = 1.5f;   // throw speed = hand speed x this (a controller weighs nothing)
+    float grenadeThrowScale  = 2.0f;   // throw speed = hand speed x this (a controller weighs nothing)
     float grenadeSide        = 0.15f, grenadeDown = 0.30f;   // metres from the base of your neck: towards the gun hand / down
     float grenadeSpacing     = 0.10f;  // metres between the four grenade spots (2 x 2)
     float grenadeRadius      = 0.07f;  // metres: how close the hand must be to a grenade to take it

@@ -1048,6 +1048,9 @@ static void BuzzAtLeast(int h, unsigned short us, double sec)     // a buzz - un
     if (NowSec() < g_buzzUntil[h] && g_buzzUs[h] > us) return;
     Buzz(h, us, sec);
 }
+// Your hand is at something it can take: strong enough to feel (0.6 ms for a frame, before v169, hardly was on a Quest),
+// softer than the kick of taking it.
+static void ReachTick(int h) { BuzzAtLeast(h, 2200, 0.035); }
 static void ServiceBuzz()
 {
     double now = NowSec();
@@ -8424,6 +8427,38 @@ static int NearestSlot(int hand, V3 p, bool wide = false, float* dist = nullptr)
     if (dist) *dist = bd;
     return best;
 }
+// (v169) The hand as you see it: the middle of the glove's palm. (Its controller's own point can sit some cm from it.)
+static bool GloveFrameT(int h, V3& P, V3& F, V3& T, V3& B);
+static V3 PalmT(int h)
+{
+    V3 P, F, T, B;
+    if (!GloveFrameT(h, P, F, T, B)) return g_hand[h].grip.pos;
+    const float ms = g_cfg.handScale * Hands_UnitMetres() * HandDrawScale(h);
+    return add(P, mul(add(add(mul(F, 6.6f), mul(T, 0.4f)), mul(B, -1.9f)), ms));   // (as HandGrenPose's palm)
+}
+// (v169) The holster a hand is in: by its controller's point as before, or else by its palm. The gun on a shoulder is out
+// of sight, and squeezes missed it by a few cm (21 cm off with a reach of 20, in players' logs): the gun hand's reach there
+// is 1.2 times as big. Both only from 10 cm below that spot up - lower down in front hang the grenades.
+static int HandSlot(int hand, bool wide = false)
+{
+    const V3 p[2] = { g_hand[hand].grip.pos, PalmT(hand) };
+    const int near0 = NearestSlot(hand, p[0], wide);
+    Pose H;
+    if (near0 >= 0 || !g_hsYawInit || !HeadPose(H)) return near0;
+    int best = -1; float bd = 1e9f;
+    for (int s = 0; s < SL_N; ++s) {
+        const bool forThisHand = hand == 1 ? s != SL_LHIP : s == SL_LHIP;
+        if (!forThisHand || (wide && s == SL_RIFLE)) continue;
+        const bool shoulder = s == SL_RIFLE || s == SL_BACK;
+        const float low = SlotPointAt(s, H, g_hsYaw).z - 0.10f;
+        for (int k = 0; k < 2; ++k) {
+            float d;
+            if ((shoulder && p[k].z < low) || !SlotDist(s, p[k], wide, d)) continue;
+            if (d < SlotRadius(s) * (shoulder ? 1.2f : 1.0f) && d < bd) { bd = d; best = s; }
+        }
+    }
+    return best;
+}
 // (v161) Hold mode: whose grip keeps the gun in your gun hand. Taken off your back by your other hand (offHeld), that
 // hand's grip keeps it until the gun hand's own takes over; from then on, and always otherwise, the gun hand's does.
 // Says whether the gun goes back to its holster now. (Toggle mode: a squeeze of the gun hand's grip, as ever.)
@@ -8659,14 +8694,14 @@ static void Holster_Input(float dt)
     bool toggle = g_cfg.gripMode == 1;
     // ---- gun hand
     Hand& h = g_hand[1];
-    int nearR = h.grip.valid ? NearestSlot(1, h.grip.pos) : -1;     // ('near' is a Windows macro)
+    int nearR = h.grip.valid ? HandSlot(1) : -1;     // ('near' is a Windows macro)
     // (v161) An empty hand that's in no holster's reach as your body is taken to face: in one's for any way your body
     // may face just now? (You looked at your shoulder, and the holsters turned after your head.) Its tick and its
     // squeeze go by that; what holds the holsters still for a reaching hand (g_inSlot) stays as it was.
     int reachR = nearR;
-    if (reachR < 0 && !g_rHold && h.grip.valid) reachR = NearestSlot(1, h.grip.pos, true);
+    if (reachR < 0 && !g_rHold && h.grip.valid) reachR = HandSlot(1, true);
     static int lastReach = -1;
-    if (!(g_rHold && !g_rWant) && reachR >= 0 && reachR != lastReach && g_slots[reachR].weapon) Buzz(1, 600, 0.012);   // a gun here
+    if (!(g_rHold && !g_rWant) && reachR >= 0 && reachR != lastReach && g_slots[reachR].weapon) ReachTick(1);   // a gun here
     lastReach = reachR;
     g_inSlot[1] = nearR;
     // ---- (v161) your other hand at the gun on your back: its squeeze there takes that gun out as well - into your gun
@@ -8682,7 +8717,7 @@ static void Holster_Input(float dt)
         bool free = !g_lHold && !Reload_HoldsCell() && !Grenade_Busy(0) && !Module_Busy() && !Scav_HandBusy(0);
         offAtBack = at && !out && free;
         static bool was = false;
-        if (offAtBack && !was) Buzz(0, 600, 0.012);                  // a gun here
+        if (offAtBack && !was) ReachTick(0);                  // a gun here
         was = offAtBack;
         if (offAtBack && eLGrip.pressed && !Grenade_Busy(1) && !Scav_HandBusy(1) && Grab(SL_BACK)) {
             g_offHeld = !toggle && !eRGrip.down;                     // (hold mode, the gun hand not squeezing: this hand's grip keeps it)
@@ -8717,8 +8752,8 @@ static void Holster_Input(float dt)
     // ---- other hand: the second pistol (dual pistols, DC-15s out)
     if (!DualMode() || !g_slots[SL_LHIP].weapon) { g_lHold = false; g_inSlot[0] = offAtBack ? SL_BACK : -1; return; }
     Hand& lh = g_hand[0];
-    int nearL = lh.grip.valid ? NearestSlot(0, lh.grip.pos) : -1;
-    if (!g_lHold && nearL >= 0 && nearL != g_inSlot[0]) Buzz(0, 600, 0.012);
+    int nearL = lh.grip.valid ? HandSlot(0) : -1;
+    if (!g_lHold && nearL >= 0 && nearL != g_inSlot[0]) ReachTick(0);
     g_inSlot[0] = nearL >= 0 ? nearL : (offAtBack ? SL_BACK : -1);
     if (g_lHold) { if (toggle ? eLGrip.pressed : eLGrip.released) LetGo(0); }
     else if (eLGrip.pressed && nearL >= 0 && !Reload_HoldsCell() && !Grenade_Busy(0) && !Module_Busy() && !Scav_HandBusy(0)) {
@@ -8736,8 +8771,10 @@ static void PickupWatch(DWORD now)
     static DWORD seenTap = 0, checkAt = 0, pickSeen = 0;
     static void* backWas = nullptr; static int ammoWas = -1, logs = 0;
     void* pc = g_lastPC;
-    if (pc && g_offTargetType > 0 && !IsBadReadPtr((uint8_t*)pc + g_offTargetType, 1) && *((uint8_t*)pc + g_offTargetType) == 6)
+    if (pc && g_offTargetType > 0 && !IsBadReadPtr((uint8_t*)pc + g_offTargetType, 1) && *((uint8_t*)pc + g_offTargetType) == 6) {
+        if (!pickSeen || now - pickSeen > 500) ReachTick(1);          // (v169) your gun hand points at something X picks up
         pickSeen = now | 1;
+    }
     if (g_useTapMs != seenTap) {
         seenTap = g_useTapMs;
         if (pickSeen && now - pickSeen < 400 && logs < 30) {
@@ -9562,7 +9599,7 @@ static void Module_Input(float)
                 int t = UnderGunTest(HeldCfg(), lh.grip.pos, nullptr, nullptr);  // can't tell: the brace's, but the barrel only
                 if (t == 1 || (t == -1 && onGun != MOD_BL)) onMod = false;      // comes off by hand)
             }
-            if (onMod && !g_mNearGun) Buzz(0, 600, 0.012);
+            if (onMod && !g_mNearGun) ReachTick(0);
             g_mNearGun = onMod;
             if (!onMod) g_mGunArmed = true;
             if (onMod && eLGrip.pressed && !g_mGripEaten && !g_mGunArmed) {    // toggle grip: the press after a lock lets go
@@ -9595,14 +9632,15 @@ static void Module_Input(float)
         // your chest would only bump it, so a squeeze there is left for a cell. (Placing them: always.)
         int best = -1; float bd = 1e9f;
         bool canGo = onGun < 0 || g_cfg.placeModules;
+        const V3 palm = PalmT(0);
         for (int m = 0; canGo && m < MOD_N; ++m) {
             V3 O, X, Z;
             if (m == onGun || !ModuleCarried(m) || !ChestPose(m, O, X, Z)) continue;
-            float d = ModBoxDist(m, lh.grip.pos, O, X, Z, nullptr, nullptr);
+            float d = fminf(ModBoxDist(m, lh.grip.pos, O, X, Z, nullptr, nullptr), ModBoxDist(m, palm, O, X, Z, nullptr, nullptr));
             if (d < g_cfg.moduleRadius && d < bd) { bd = d; best = m; }
         }
         static int wasNear = -1;
-        if (best >= 0 && best != wasNear) Buzz(0, 600, 0.012);
+        if (best >= 0 && best != wasNear) ReachTick(0);
         wasNear = best;
         if (!eLGrip.pressed || g_mGripEaten || best < 0) return;
         V3 O, X, Z, q, c;
@@ -10213,6 +10251,7 @@ static void Grenade_Input(float)
         // an empty hand reaching a grenade
         if (!on || !GrenHandFree(h) || !g_hand[h].grip.valid) { gh.nearT = -1; continue; }
         if (h == 0 && Reload_AmmoFirst(g_hand[0].grip.pos)) { gh.nearT = -1; continue; }   // (reloading: that squeeze is for ammo)
+        const V3 palm = PalmT(h);
         int best = -1; float bd = 1e9f;
         for (int t = 0; t < GT_N; ++t) {
             const GrenType& g = g_gt[t];
@@ -10220,10 +10259,10 @@ static void Grenade_Input(float)
             if (!g.weapon || !g.sm || avail <= 0) continue;
             V3 C, X, Z;
             if (!GrenSpot(t, 0, C, X, Z)) continue;
-            float d = len(sub(g_hand[h].grip.pos, C));
+            float d = fminf(len(sub(g_hand[h].grip.pos, C)), len(sub(palm, C)));
             if (d < g_cfg.grenadeRadius && d < bd) { bd = d; best = t; }
         }
-        if (best != gh.nearT) { if (best >= 0) Buzz(h, 600, 0.012); gh.nearT = best; }
+        if (best != gh.nearT) { if (best >= 0) ReachTick(h); gh.nearT = best; }
         if (best < 0 || !grip[h]->pressed || gh.gripEaten) continue;
         gh.type = best; gh.armed = false; gh.gripEaten = true;
         g_gret[best].on = false;

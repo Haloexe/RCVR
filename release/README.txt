@@ -210,6 +210,7 @@ attachments blaster barrel is one too. To switch modes: take the barrel off
 
 Grenades    They hang on your chest on the gun-hand side. Take one with an
             empty hand, pull that hand's trigger to arm it, and throw it.
+            Too short? Raise "Grenade throw strength" in the RCVR menu.
 
 Sniper      With the sniper module on, raise the scope to your eye. Right
 scope       stick up and down zooms.
@@ -292,6 +293,8 @@ name in it - look a log over before posting it publicly.
 - Your other hand won't take hold of the gun, or lets go: "Two-handed
   reach" (WEAPONS) makes the zone bigger; "Two-handed: keep hold" keeps
   hold until you let go of the grip.
+- The HUD on the helmet's visor is cut off at the top, bottom or sides:
+  lower "Visor readouts' size" (VIEW, v169).
 - HUD readouts too far out to the sides: "HUD width" (VIEW) brings them in.
 - Night vision's depth looks off, or your gun and body show twice in it:
   update to v157. With the game's Bloom or Blur on, the game showed each
