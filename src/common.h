@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 // This build's number: the first line of rcvr.log and the RCVR menu's settings page show it.
-#define RCVR_VERSION "v166"
+#define RCVR_VERSION "v171"
 
 // ---------------------------------------------------------------- logging
 void Log(const char* fmt, ...);
@@ -42,6 +42,7 @@ struct Config {
     bool  gpuShare           = true;   // GPU frame sharing: the game's device is Direct3D 9Ex and each eye goes to SteamVR on the GPU
     bool  gpuShareWait       = false;  // (diagnostic) also wait on the CPU for every eye's copy to finish before handing it over
     bool  lockToRefresh      = false;  // (experimental) at most one frame per headset vsync - halves the frame rate over Link
+    bool  monitorLimit       = true;   // (v168) fullscreen on a monitor slower than the headset: fewer pictures go to the monitor, so it can't hold the headset back
     bool  screenPace         = true;   // the virtual screen (menus) at RCVR's own steady pace, the headset's refresh; SteamVR's
                                        // frame hand-over and wait run on their own thread then
     bool  laserPointer       = true;   // a laser from the controller points and clicks in menus (the RCVR menu and the game's own)
@@ -92,11 +93,15 @@ struct Config {
     float visorFov           = 100.0f; // (v160) the game's 3D visor (GameVisor=1, its Visor option on): sized so its HUD spans this
                                        // many degrees (84 = its own size, 0 = its own size). Before v160 HudFov sized it too: at
                                        // 55 the whole visor came out at about half its size, its rim round the middle of the view
+    float visorHeight        = 1.0f;   // vertical scale factor for the 3D helmet visor (~1.35-1.38 covers taller Quest 3 vertical FOV)
     float hudUp              = 0.0f;   // degrees the fitted HUD is raised (+) or lowered (-)
     bool  hud3D              = false;  // the HUD and the game's 3D visor at a distance of their own: each eye its own view (off: both eyes alike)
     float hudDistance        = 0.6f;   // ...metres off the HUD's readouts show
     float helmetDistance     = 0.15f;  // ...and the 3D visor's own frame
     float hudWidth           = 100.0f; // % of the HUD's own width: less pulls its left and right sides in towards the middle
+    float visorHud           = 80.0f;  // (v169) % of their own size, the readouts on the game's 3D visor (its frame stays where it is)
+    float squadHudInset      = 0.0f;   // % of HUD width to shift the bottom-left squad member panel inward toward center (e.g. 6-10 on wide-FOV headsets)
+    bool  fixVisorIcons      = true;   // keep world-space marker icons un-squashed, fix RCHDEngine scaler window lookup, and remap RCR CloneVisorIcons squad icons
     bool  hands              = true;   // draw gloves on both controllers
     bool  showBody           = false;  // experimental: your whole commando body under you (head hidden; arms into your gloves)
     int   bodyHands          = 1;      // full body's hands: 1 its own (the guns sized to fit them), 2 its own (guns sized
@@ -159,6 +164,7 @@ struct Config {
                                        // (off: hidden, your eyes at the game's eye - as the game's own view has it)
     bool  dualPistols        = true;   // DC-15s: a second pistol in the left hand (left trigger fires it, no grenades)   // show the weapon's own ammo counter on the gun in your hand
     bool  physicalReload     = true;   // DC-17m: eject the power cell (B), take a new one from your chest, push it into the well
+    bool  blasterChargingHandle = false;// DC-17m blaster: when empty, left-side charging handle locks forward; pull back with grip after reload to fire
     bool  reloadFirst        = true;   // ...while the gun needs reloading, your free hand's squeeze at your chest takes a new
                                        // one even on a grenade (off: the grenade under your hand comes first)
     float magHoldFwd = 0.045f, magHoldIn = 0.030f, magHoldUp = 0.040f;   // metres: the cell in the free hand (forward, palm side, index side)
@@ -184,6 +190,12 @@ struct Config {
     float roundHoldFwd       = 0.0f;   // metres: slide the anti-armour round in your fingers forward (+) / back (-)
     bool  holsters           = true;   // weapons live on your body: grab them with the gun hand's grip (pistol on the hip,
                                        // DC-17m over the shoulder, a picked-up weapon over the other shoulder)
+    bool  reviveHolster      = false;  // bacta revive tool hangs on the back of the gun-hand hip: grab manually, right trigger revives
+    float holsterReviveBack  = 0.14f;  // metres behind headset (body frame)
+    float holsterReviveSide  = 0.16f;  // metres toward gun-hand side
+    float holsterReviveDown  = 0.58f;  // metres below headset
+    bool  shoulderGripCycle  = false;  // reach over gun-hand shoulder and hold grip to cycle equipped weapon / DC-17m mode (fallback)
+    float shoulderCycleHold  = 1.5f;   // seconds holding grip at gun-hand shoulder before cycling weapon
     int   gripMode           = 0;      // 0 = hold the grip to keep the gun, 1 = squeeze once to grab, again to let go
     bool  fastSwap           = true;   // skip the game's put-away / draw animations when you take a gun
     bool  pickupToHand       = true;   // (v161) a gun you pick up with a gun in your hand comes into your hand (the game is asked to
@@ -192,7 +204,7 @@ struct Config {
                                        // gun hand); off: only the gun hand takes it, as before v161
     float holsterHipFwd = 0.05f, holsterHipSide = 0.20f, holsterHipDown = 0.60f;          // metres from your headset
     float holsterShBack = 0.12f, holsterShSide = 0.17f, holsterShDown = 0.15f;            // (body frame: forward, side, down)
-    float holsterRadius      = 0.16f;  // metres: how close the hand must be (shoulders 1.25x)
+    float holsterRadius      = 0.16f;  // metres: how close the hand must be (shoulders 1.25x; the empty gun hand 1.5x)
     char  sndHolster[96] = "GEN_Sound.Foley_Movement.fol_GEN_wepGrab_02";
     bool  physicalAttachments = true;  // DC-17m: the sniper / anti-armour modules (and the blaster barrel) hang on your chest -
                                        // push one onto the bare core to switch mode, take it off to change again (needs Holsters)
@@ -213,7 +225,7 @@ struct Config {
     bool  grenadeArmTrigger  = true;   // 1 = the trigger arms it (let go unarmed: it goes back); 0 = every let-go throws
     bool  grenadeCook        = false;  // the fuse starts when you arm it (hold it too long and it goes off in your hand)
     bool  grenadeButton      = true;   // left trigger with nothing in that hand: the game's own grenade throw
-    float grenadeThrowScale  = 1.5f;   // throw speed = hand speed x this (a controller weighs nothing)
+    float grenadeThrowScale  = 2.0f;   // throw speed = hand speed x this (a controller weighs nothing)
     float grenadeSide        = 0.15f, grenadeDown = 0.30f;   // metres from the base of your neck: towards the gun hand / down
     float grenadeSpacing     = 0.10f;  // metres between the four grenade spots (2 x 2)
     float grenadeRadius      = 0.07f;  // metres: how close the hand must be to a grenade to take it
@@ -261,6 +273,7 @@ struct Config {
           keyUse = 'F', keyMenu = 0x1B, keyHeadlamp = 'X', keyCrouch = 'C';
     float screenDistance     = 2.5f;   // metres to the virtual screen (menus)
     float screenWidth        = 3.0f;   // metres wide
+    bool  moddedAssetCompat  = true;   // RCR / HD-mod asset fallbacks (LOD0 display, Clip-bone cell match, hi-poly round, section-box gun parts)
 };
 extern Config g_cfg;
 void LoadConfig(const char* iniPath);
@@ -291,6 +304,7 @@ bool VR_Init();                                 // vr.cpp
 void VR_Shutdown();
 bool VR_IsActive();                             // VR running and head tracking on
 bool VR_Ready();                                // VR running
+float VR_HeadsetHz();                           // the headset's refresh rate (0: not known)
 bool VR_HeadsetInUse(const char** level = nullptr);   // vr.cpp (v158): false only when SteamVR says the headset is idle / in standby
 bool VR_InputAvailable();                       // vr.cpp (v158): false while SteamVR gives the controllers to something else
 void RCVR_BringGameToFront(const char* why);    // motion.cpp (v158): the game's window to the front, for a click or button meant for it
@@ -429,6 +443,8 @@ int  Motion_HolsterDraws(HolsterDraw* out, int max);
 // blaster barrel an attachment too, without the barrel: Motion_HideGunMag gives the filter).
 bool Motion_HeldGunMesh(void** sm, void** skinsFrom);
 bool RCVR_BarrelCutOK();                             // main.cpp: the blaster barrel can be drawn apart from the core
+bool RCVR_ModdedAssetCompat();                       // main.cpp: g_cfg.moddedAssetCompat
+bool RCVR_BlHandleCutOK();                           // main.cpp: the DC-17m blaster charging handle can be drawn apart
 bool RCVR_SmgCutOK();                                // main.cpp: the Trandoshan SMG's clip and latch can be drawn apart
 bool RCVR_SgCutOK();                                 // main.cpp: the Trandoshan shotgun's slide and barrel assembly can be drawn apart
 bool RCVR_CcCutOK();                                 // main.cpp: the concussion rifle's cell, grip and body can be drawn apart

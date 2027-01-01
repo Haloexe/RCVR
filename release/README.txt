@@ -67,9 +67,8 @@ FIRST TIME IN
 -------------
 - Menus, loading screens and films show on a big flat screen in front of you.
   Point a controller at it and pull the trigger to click.
-- In the game's video options, turn VSync off (SteamVR paces the frames) and
-  pick a high resolution. RCVR widens the game's field of view by itself to
-  fill your headset.
+- In the game's video options, pick a high resolution. RCVR widens
+  the game's field of view by itself to fill your headset.
 - Looks blurry? Raise "Headset resolution" in the RCVR menu (VIEW). It makes
   the game draw each eye bigger than its window: 200% is twice as wide and
   twice as tall. It goes up to 500% and multiplies the resolution picked in
@@ -95,6 +94,9 @@ For right-handed play. "Left-handed" in the RCVR menu swaps the hands.
   A .................... jump
   B .................... reload (eject the gun's cell or magazine)
   Right stick .......... turn (snap turns; smooth turning in the RCVR menu)
+  Right stick up/down .. next / previous weapon, the DC-17m's sniper mode too.
+                         Off to start: "Stick switches weapons" in the RCVR
+                         menu (WEAPONS)
   Right stick click .... headlamp / night vision
   Left stick ........... move
   Left stick click ..... crouch
@@ -203,9 +205,12 @@ attachments blaster barrel is one too. To switch modes: take the barrel off
             the gun in front of where it goes and push it back until it locks.
             To take a module off, squeeze on it - or brace the gun's front and
             pull that hand forward off the muzzle.
+            Easier: turn on "Stick switches weapons" (RCVR menu, WEAPONS)
+            and flick the right stick up or down.
 
 Grenades    They hang on your chest on the gun-hand side. Take one with an
             empty hand, pull that hand's trigger to arm it, and throw it.
+            Too short? Raise "Grenade throw strength" in the RCVR menu.
 
 Sniper      With the sniper module on, raise the scope to your eye. Right
 scope       stick up and down zooms.
@@ -244,6 +249,9 @@ name in it - look a log over before posting it publicly.
   headset; going past that makes little difference. (Before v149, with the
   game's Bloom or other frame effects on, it sharpened the HUD but not the
   world.)
+- The frame rate sticks at 60, or your monitor's refresh rate: update to v168
+  (fullscreen, the monitor held the headset back). If it stays, look for VSync or a frame rate limit in your
+  graphics card's control panel.
 - It stutters: raise the headset's refresh rate (FIRST TIME IN). The log's
   "Perf:" lines every 5 seconds show the frame rate and what took the time.
 - The world feels too big or too small: RCVR menu > VIEW > "Restore
@@ -285,6 +293,8 @@ name in it - look a log over before posting it publicly.
 - Your other hand won't take hold of the gun, or lets go: "Two-handed
   reach" (WEAPONS) makes the zone bigger; "Two-handed: keep hold" keeps
   hold until you let go of the grip.
+- The HUD on the helmet's visor is cut off at the top, bottom or sides:
+  lower "Visor readouts' size" (VIEW, v169).
 - HUD readouts too far out to the sides: "HUD width" (VIEW) brings them in.
 - Night vision's depth looks off, or your gun and body show twice in it:
   update to v157. With the game's Bloom or Blur on, the game showed each
