@@ -693,8 +693,8 @@ static void BuildRound(const MagDraw& m)
     HV3 O = hv(m.o[0], m.o[1], m.o[2]), F = hv(m.F[0], m.F[1], m.F[2]), U = hv(m.U[0], m.U[1], m.U[2]);
     HV3 Rm = hmul(hv(m.R[0], m.R[1], m.R[2]), -1.0f);       // the model's (mirrored) y
     if (!(Art_Ready() & ART_ROUND)) return;
-    if (g_nrv + kRoundVerts > (int)(sizeof(g_rv) / sizeof(g_rv[0]))) return;
-    for (int i = 0; i < kRoundVerts; ++i) {
+    if (g_nrv + g_art.roundN > (int)(sizeof(g_rv) / sizeof(g_rv[0]))) return;
+    for (int i = 0; i < g_art.roundN; ++i) {
         const RoundVert& v = g_art.roundVert[i];
         HV3 p = hadd(O, hmul(hadd(hadd(hmul(F, v.p[0]), hmul(Rm, v.p[1])), hmul(U, v.p[2])), m.k));
         HV3 n = hnorm(hadd(hadd(hmul(F, v.n[0]), hmul(Rm, v.n[1])), hmul(U, v.n[2])));

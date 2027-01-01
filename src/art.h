@@ -54,7 +54,7 @@ static const int kHandTexW = 512, kHandTexH = 512;
 static const int kNumGripMeshes = 10;              // 0 rifle grip, 1 pistol grip, 2-7 the Trandoshan, Wookiee and Geonosian guns, 8-9 left hands
 static const int kAmmoTexW = 256, kAmmoTexH = 256; // premultiplied alpha, A8R8G8B8
 static const int kMagTexW = 256, kMagTexH = 256;
-static const int kRoundVerts = 786;
+static const int kRoundVerts = 786, kRoundMax = 4096;
 static const float kRoundRadius = 2.7202f, kRoundNose = 9.5582f, kRoundTail = -9.4800f;   // the round's size (model units)
 static const int kRoundTexW = 256, kRoundTexH = 256;
 static const int kNumTrMagMesh = 4;                // TrandoshanRifle, (the SMG: none), TrandoshanShotgun, TrandoshanConc
@@ -93,15 +93,16 @@ struct Art {
     MagMesh magMesh[2];
     MagVert magVert[3000];                         // (936 in the game's own; a mod's model can have more)
     unsigned int magTex[kMagTexW * kMagTexH];
-    RoundVert roundVert[kRoundVerts];
+    RoundVert roundVert[kRoundMax];
+    int roundN;                                    // (kRoundVerts in the game's own; a mod's model can differ, v170)
     unsigned int roundTex[kRoundTexW * kRoundTexH];
     TrMagMesh trMag[kNumTrMagMesh];
-    MagVert trVert[936];
+    MagVert trVert[4096];
     unsigned int trRifleTex[256 * 128], trShellTex[128 * 128], trCellTex[128 * 256];
     unsigned int scopeOv[kScopeOvW * kScopeOvH];   // rgb: added on top of the view; alpha: how bright the view stays under it
     BodyGrip bodyGrip[kNumGripMeshes];
     PartPts part[PART_N];
-    float partPt[12000][3];
+    float partPt[40000][3];
     CtrTri ctrTranRifle[6];                        // the heavy repeater's counter (its model's own display)
     GunUnder under[kNumUnder];                     // the guns' undersides (ART_UNDER)
     int nUnder;

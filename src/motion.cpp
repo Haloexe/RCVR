@@ -9017,7 +9017,9 @@ enum { MOD_SNIPER, MOD_AA, MOD_BL, MOD_N };
 static const char* const kModName[MOD_N] = { "sniper", "anti-armour", "blaster barrel" };
 // Each module's box in the gun model (model units: x forward, y right, z up) - read from the game's own models as it
 // starts (art.cpp's gun parts). The modules are only worn once they're read (ModulesOn, ModulesWorn, BarrelModule).
-static bool ModPartsReady() { return (Art_Ready() & ART_PARTS) && g_art.part[PART_SNIPER].n > 0 && g_art.part[PART_AA].n > 0; }
+// (v170: each on its own - one a mod's model hides doesn't take the other with it)
+static bool ModPartReady(int p) { return (Art_Ready() & ART_PARTS) && g_art.part[p].n > 0; }
+static bool ModPartsReady() { return ModPartReady(PART_SNIPER) || ModPartReady(PART_AA); }
 static const float* ModBoxOf(int m)
 {
     static const float none[6] = { 0, 0, 0, 0, 0, 0 };
@@ -9139,7 +9141,7 @@ static int  ModGroup(int m) { return m == MOD_BL ? 1 : 2 + m; }     // the DC-17
 static bool ModuleCarried(int m)
 {
     if (m == MOD_BL) return BarrelModule() && g_rm[1].weapon && g_rm[1].sm;
-    return g_rm[2 + m].weapon && g_rm[2 + m].sm && g_rm[1].sm;
+    return g_rm[2 + m].weapon && g_rm[2 + m].sm && g_rm[1].sm && ModPartReady(m == MOD_SNIPER ? PART_SNIPER : PART_AA);
 }
 
 // The DC-17m in your hand: its model's origin and axes (x barrel, y right, z top) in tracking space, as drawn.

@@ -143,7 +143,7 @@ struct Pkg {
     // One export's bytes from the file (malloc'ed; null if unreadable).
     uint8_t* ReadExport(const Exp& e) const
     {
-        if (e.size <= 0 || e.size > 64 * 1024 * 1024) return nullptr;
+        if (e.size <= 0 || e.size > 128 * 1024 * 1024) return nullptr;
         FILE* f = fopen(path, "rb");
         if (!f) return nullptr;
         uint8_t* d = (uint8_t*)malloc(e.size);
@@ -236,7 +236,18 @@ bool ReadTexture(const Pkg& k, const Buf& b, const char* what, int& w, int& h, u
     if (k.ver >= 63 && !Rd32(b, p, savedPos)) return false;   // (the lazy array's end)
     if (!RdCompact(b, p, n) || n <= 0 || p > end || (size_t)n > end - p) return false;
     const uint8_t* data = b.d + p; p += n;
-    if (!Rd32(b, p, mw) || !Rd32(b, p, mh) || mw <= 0 || mh <= 0 || mw > 4096 || mh > 4096) return false;
+    if (!Rd32(b, p, mw) || !Rd32(b, p, mh) || mw <= 0 || mh <= 0) return false;
+    // (v170) a texture pack's: a smaller mip of it, down to 1024 - the digits are a few pixels high, and a 4096 one took
+    // 200 MB for a moment
+    for (int m = 1; m < mips && (mw > 1024 || mh > 1024); ++m) {
+        int pos2, n2, w2, h2; p += 2;                         // (the last one's logarithms)
+        if (k.ver >= 63 && !Rd32(b, p, pos2)) break;
+        if (!RdCompact(b, p, n2) || n2 <= 0 || p > end || (size_t)n2 > end - p) break;
+        const uint8_t* d2 = b.d + p; p += n2;
+        if (!Rd32(b, p, w2) || !Rd32(b, p, h2) || w2 != (mw > 1 ? mw / 2 : 1) || h2 != (mh > 1 ? mh / 2 : 1)) break;
+        data = d2; n = n2; mw = w2; mh = h2;
+    }
+    if (mw > 4096 || mh > 4096) { Log("Game textures: %s is too big (%dx%d, no smaller mips)", what, mw, mh); return false; }
     rgba = (uint8_t*)malloc((size_t)mw * mh * 4);
     if (!rgba) return false;
     int r = Decode(fmt, mw, mh, data, n, rgba);

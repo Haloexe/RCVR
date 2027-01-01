@@ -177,7 +177,7 @@ struct Package {
         return ok;
     }
     // tagged properties up to "None" (returns false on a malformed list); `fmt` gets a byte property "Format"
-    bool SkipProps(Rd& r, int* fmt = nullptr) const
+    bool SkipProps(Rd& r, int* fmt = nullptr, int* palette = nullptr) const
     {
         for (int guard = 0; guard < 4096 && r.ok; ++guard) {
             int ni = r.idx();
@@ -192,6 +192,7 @@ struct Package {
             if (type == 3) continue;                          // (a bool's value is the array bit)
             if (sz < 0 || !r.need((size_t)sz)) return false;
             if (fmt && type == 1 && sz == 1 && Name(ni) == "Format") *fmt = r.d[r.p];
+            if (palette && type == 5 && Name(ni) == "Palette") { Rd q(r.d, r.n, r.p); *palette = q.idx(); }
             r.p += (size_t)sz;
         }
         return false;
@@ -559,6 +560,15 @@ bool DecodeTex(int fmt, int w, int h, const uint8_t* s, size_t n, Image& img)
         for (int i = 0; i < w * h; ++i) { img.px[i * 4] = s[i * 4 + 2]; img.px[i * 4 + 1] = s[i * 4 + 1]; img.px[i * 4 + 2] = s[i * 4]; img.px[i * 4 + 3] = s[i * 4 + 3]; }
         return true;
     }
+    if (fmt == 4 || fmt == 9) {                               // (v170) 24-bit: B, G, R; 8-bit grey
+        const int bpp = fmt == 4 ? 3 : 1;
+        if (n < (size_t)w * h * bpp) return false;
+        for (int i = 0; i < w * h; ++i) {
+            const uint8_t* p = s + (size_t)i * bpp; uint8_t* o = &img.px[(size_t)i * 4];
+            o[0] = p[bpp - 1]; o[1] = p[bpp / 2]; o[2] = p[0]; o[3] = 255;
+        }
+        return true;
+    }
     if (fmt != 3 && fmt != 7 && fmt != 8) return false;       // DXT1, DXT3, DXT5
     int bs = fmt == 3 ? 8 : 16, bw = (w + 3) / 4, bh = (h + 3) / 4;
     if (n < (size_t)bw * bh * bs) return false;
@@ -596,6 +606,41 @@ bool DecodeTex(int fmt, int w, int h, const uint8_t* s, size_t n, Image& img)
         }
     return true;
 }
+// (v170) A huge picture (a pack's, with no smaller mips), shrunk f times each way as it's decoded, a strip at a time: 8192 x
+// 8192 would be 256 MB in one piece, in a game with 2 GB for everything.
+bool DecodeShrunk(int fmt, int w, int h, const uint8_t* s, size_t n, int f, Image& img)
+{
+    const size_t row = fmt == 3 ? (size_t)((w + 3) / 4) * 8 : (fmt == 7 || fmt == 8) ? (size_t)((w + 3) / 4) * 16 :   // (four rows' bytes)
+                       (size_t)w * 4 * (fmt == 5 ? 4 : fmt == 4 ? 3 : 1);
+    if (f < 2 || f > 16 || w % f || h % f || h % 16) return false;
+    Image out; out.w = w / f; out.h = h / f; out.px.resize((size_t)out.w * out.h * 4);
+    Image st;
+    for (int y = 0; y < h; y += 16) {
+        const size_t at = (size_t)(y / 4) * row;
+        if (at >= n || !DecodeTex(fmt, w, 16, s + at, n - at, st)) return false;
+        for (int oy = 0; oy < 16 / f; ++oy)
+            for (int ox = 0; ox < out.w; ++ox)
+                for (int c = 0; c < 4; ++c) {
+                    int sum = 0;
+                    for (int dy = 0; dy < f; ++dy) for (int dx = 0; dx < f; ++dx) sum += st.at(ox * f + dx, oy * f + dy)[c];
+                    out.px[((size_t)(y / f + oy) * out.w + ox) * 4 + c] = (uint8_t)((sum + f * f / 2) / (f * f));
+                }
+    }
+    img = std::move(out);
+    return true;
+}
+// (v170) An 8-bit texture's palette (an object of its own in the package: 256 colours, R, G, B, A).
+bool ReadPalette(const Package& k, int ref, uint8_t pal[256][4])
+{
+    std::vector<uint8_t> b;
+    if (ref <= 0 || ref > (int)k.exps.size() || !k.Read(k.exps[ref - 1], b)) return false;
+    Rd r(b.data(), b.size());
+    if (!k.SkipProps(r)) return false;
+    const int c = r.count(256);
+    memset(pal, 0, 256 * 4);
+    for (int i = 0; i < c && r.ok; ++i) for (int j = 0; j < 4; ++j) pal[i][j] = r.u8();
+    return r.ok && c > 0;
+}
 Image PilLanczos(const Image& src, int x0, int y0, int w, int h, int dw, int dh);
 // The texture at the size RCVR's recipes were made for (rw x rh), whatever size it has in this copy of the game (v165): a
 // texture pack (the SWRC Remaster, for one) has the same picture two or more times bigger, and it used to be turned down
@@ -626,10 +671,11 @@ bool ReadTexture(const Package& k, const char* group, const char* name, Image& i
     std::vector<uint8_t> b;
     if (!e || !k.Read(*e, b)) { ALOG("Game art: no texture %s.%s in %s", group, name, k.path.c_str()); return false; }
     Rd r(b.data(), b.size());
-    int fmt = -1;
-    if (!k.SkipProps(r, &fmt)) return false;
+    int fmt = -1, palRef = 0;
+    if (!k.SkipProps(r, &fmt, &palRef)) { ALOG("Game art: texture %s.%s's properties can't be read", group, name); return false; }
+    if (fmt < 0) fmt = 0;                                     // (left at its default: 8 bits and a palette)
     int mips = r.count(16);
-    if (mips < 1) return false;
+    if (mips < 1) { ALOG("Game art: texture %s.%s has no picture in it", group, name); return false; }
     const uint8_t* data = nullptr; int n = 0, w = 0, h = 0, w0 = 0, h0 = 0;
     for (int m = 0; m < mips; ++m) {
         if (k.ver >= 63) r.i32();                             // (the lazy array's end)
@@ -638,7 +684,8 @@ bool ReadTexture(const Package& k, const char* group, const char* name, Image& i
         const uint8_t* cd = r.d + r.p; r.p += (size_t)cn;
         const int cw = r.i32(), ch = r.i32();
         r.skip(2);                                            // (their logarithms)
-        if (m == 0) {
+        if (!data) {                                          // (v170: the first one that's there)
+            if (cn <= 0) continue;
             if (cw <= 0 || ch <= 0 || cw > 16384 || ch > 16384) break;
             w0 = cw; h0 = ch;
         } else {
@@ -649,7 +696,19 @@ bool ReadTexture(const Package& k, const char* group, const char* name, Image& i
         data = cd; n = cn; w = cw; h = ch;
         if (rw ? (w == rw && h == rh) : (w <= kFreeTex && h <= kFreeTex)) break;
     }
-    if (!data || w > 4096 || h > 4096 || !DecodeTex(fmt, w, h, data, (size_t)n, img)) {
+    std::vector<uint8_t> wide;
+    uint8_t pal[256][4];
+    if (data && fmt == 0 && n >= (long long)w * h && (long long)w * h <= 4096LL * 4096 && ReadPalette(k, palRef, pal)) {   // (to 32-bit)
+        wide.resize((size_t)w * h * 4);
+        for (int i = 0; i < w * h; ++i) { const uint8_t* c = pal[data[i]]; wide[i * 4] = c[2]; wide[i * 4 + 1] = c[1]; wide[i * 4 + 2] = c[0]; wide[i * 4 + 3] = c[3]; }
+        data = wide.data(); n = (int)wide.size(); fmt = 5;
+    }
+    int f = 1;
+    while (f < 16 && (w / f > 2048 || h / f > 2048) && w / f / 2 >= (rw ? rw : 1) && h / f / 2 >= (rh ? rh : 1)) f *= 2;
+    bool got = false;
+    if (data && f > 1 && DecodeShrunk(fmt, w, h, data, (size_t)n, f, img)) { got = true; w = img.w; h = img.h; }
+    else if (data && w <= 4096 && h <= 4096) got = DecodeTex(fmt, w, h, data, (size_t)n, img);
+    if (!got) {
         ALOG("Game art: texture %s.%s couldn't be decoded (%dx%d, format %d)", group, name, w0, h0, fmt); return false;
     }
     if (rw && (w != rw || h != rh)) img = Resized(img, rw, rh);
@@ -1089,6 +1148,14 @@ bool MakeDisplays(const Package& anim, const Package& tex, Art& a)
     if (!made) return false;
     Image img;
     if (!ReadTexture(tex, "HudArmsDC17m", "DC17mAmmo", img, kAmmoTexW, kAmmoTexH)) return false;
+    // (v170) The digits are drawn through their alpha. A pack's picture that has none (all clear) would draw nothing at
+    // all: its brightness does instead.
+    int most = 0;
+    for (size_t i = 3; i < img.px.size(); i += 4) most = std::max(most, (int)img.px[i]);
+    if (most < 24) {
+        ALOG("Game art: the ammo counter's texture has no alpha here (a texture pack?) - its brightness is used");
+        for (size_t i = 0; i + 3 < img.px.size(); i += 4) img.px[i + 3] = std::max(img.px[i], std::max(img.px[i + 1], img.px[i + 2]));
+    }
     for (int i = 0; i < kAmmoTexW * kAmmoTexH; ++i) {
         const uint8_t* c = &img.px[(size_t)i * 4]; int al = c[3];
         a.ammoTex[i] = ARGB((c[0] * al + 127) / 255, (c[1] * al + 127) / 255, (c[2] * al + 127) / 255, al);
@@ -1142,7 +1209,11 @@ bool MakeCells(const Package& anim, const Package& tex, Art& a)
     for (int c = 0; c < 2; ++c) { a.magMesh[c] = MagMesh(); if (cell(c)) ++made; }
     if (!made) return false;
     Image img;
-    if (!ReadTexture(tex, "HudArmsDC17m", "DC17m_Base", img)) return false;
+    if (!ReadTexture(tex, "HudArmsDC17m", "DC17m_Base", img)) {   // (v170: a plain grey cell is better than an empty hand)
+        ALOG("Game art: the power cells are drawn plain grey");
+        for (int i = 0; i < kMagTexW * kMagTexH; ++i) a.magTex[i] = ARGB(112, 116, 122, 255);
+        return true;
+    }
     Image s = PilLanczos(img, 0, 0, img.w, img.h, kMagTexW, kMagTexH);
     for (int i = 0; i < kMagTexW * kMagTexH; ++i) { const uint8_t* c = &s.px[(size_t)i * 4]; a.magTex[i] = ARGB(c[0], c[1], c[2], 255); }
     return true;
@@ -1154,7 +1225,12 @@ bool MakeRound(const Package& sm, const Package& pick, Art& a)
 {
     StaticMesh s;
     if (!ReadStaticMesh(sm, "DC17mAntiArmorAmmo", s)) return false;
-    if ((int)s.idx.size() != kRoundVerts) { ALOG("Game art: the round has %d corners (not %d)", (int)s.idx.size(), kRoundVerts); return false; }
+    a.roundN = (int)s.idx.size();
+    if (a.roundN != kRoundVerts) {                            // (v170: a mod's own model of it, if it's one that can be drawn)
+        const bool use = a.roundN >= 36 && a.roundN <= kRoundMax;
+        ALOG("Game art: the round has %d corners (the game's own has %d: a mod's model?)%s", a.roundN, kRoundVerts, use ? " - used as it is" : "");
+        if (!use) { a.roundN = 0; return false; }
+    }
     std::vector<V3> P; std::vector<uint64_t> K; std::vector<int> src;
     for (size_t f = 0; f * 3 < s.idx.size(); ++f)
         for (int j : { 1, 0, 2 }) { int i = s.idx[f * 3 + j]; P.push_back(Mirror(s.pos[i])); K.push_back(PlaceKey(Mirror(s.pos[i]), 10000.0)); src.push_back(i); }
@@ -1219,9 +1295,13 @@ bool MakeTrMags(const Package& anim, const Package& tex, const Package& sm, Art&
 {
     int nv = 0;
     auto store = [&](int slot, const std::vector<V3>& P, const std::vector<V3>& N, const std::vector<float>& UV, int want, const unsigned int* px, int tw, int th) {
-        if ((int)P.size() != want || nv + want > (int)(sizeof(a.trVert) / sizeof(a.trVert[0]))) {
-            ALOG("Game art: Trandoshan magazine %d came out with %d corners (not %d)", slot, (int)P.size(), want); return false;
+        if ((int)P.size() != want) {                          // (v170: a mod's own model of it, if it's one that can be drawn)
+            const bool use = P.size() >= 12 && P.size() <= 2304;
+            ALOG("Game art: Trandoshan magazine %d came out with %d corners (the game's own has %d: a mod's model?)%s", slot, (int)P.size(), want, use ? " - used as it is" : "");
+            if (!use) return false;
+            want = (int)P.size();
         }
+        if (nv + want > (int)(sizeof(a.trVert) / sizeof(a.trVert[0]))) return false;
         TrMagMesh& t = a.trMag[slot];
         t.v = &a.trVert[nv]; t.n = want; t.tex = px; t.tw = tw; t.th = th;
         for (int i = 0; i < want; ++i) { MagVert& o = a.trVert[nv + i]; Put3(o.p, P[i]); Put3(o.n, N[i]); o.u = UV[i * 2]; o.v = UV[i * 2 + 1]; }
@@ -1360,10 +1440,30 @@ std::vector<Piece> Pieces(const StaticMesh& s, int sec)
 }
 bool Near(V3 a, V3 b, double e) { return fabs(a.x - b.x) < e && fabs(a.y - b.y) < e && fabs(a.z - b.z) < e; }
 bool NearAny(V3 a, const std::vector<V3>& set, double e) { for (const V3& b : set) if (Near(a, b, e)) return true; return false; }
+// Places, looked up by where they are (v170: a mod's model can have ten times the game's own): as NearAny over the lot.
+struct Places {
+    double e; std::map<std::array<int, 3>, std::vector<V3>> at; size_t n = 0;
+    explicit Places(double e_) : e(e_) {}
+    int Cell(double x) const { return (int)floor(x / e); }
+    void Add(V3 p) { at[{ Cell(p.x), Cell(p.y), Cell(p.z) }].push_back(p); ++n; }
+    bool Has(V3 p) const
+    {
+        const int x = Cell(p.x), y = Cell(p.y), z = Cell(p.z);
+        for (int i = x - 1; i <= x + 1; ++i) for (int j = y - 1; j <= y + 1; ++j) for (int k = z - 1; k <= z + 1; ++k) {
+            auto it = at.find({ i, j, k });
+            if (it != at.end() && NearAny(p, it->second, e)) return true;
+        }
+        return false;
+    }
+};
 bool MakeParts(const Package& sm, Art& a)
 {
     StaticMesh blaster;
-    if (!ReadStaticMesh(sm, "DC17mBlaster", blaster) || blaster.sec.size() < 2) return false;
+    const bool haveBlaster = ReadStaticMesh(sm, "DC17mBlaster", blaster) && !blaster.pos.empty();   // (v170: without it, the other guns' parts still)
+    V3 bLo = v3(1e30, 1e30, 1e30), bHi = v3(-1e30, -1e30, -1e30);
+    for (const V3& p : blaster.pos) {
+        bLo = v3(std::min(bLo.x, p.x), std::min(bLo.y, p.y), std::min(bLo.z, p.z)); bHi = v3(std::max(bHi.x, p.x), std::max(bHi.y, p.y), std::max(bHi.z, p.z));
+    }
     std::map<std::string, StaticMesh> models;
     int used = 0, made = 0;
     const int cap = (int)(sizeof(a.partPt) / sizeof(a.partPt[0]));
@@ -1374,31 +1474,52 @@ bool MakeParts(const Package& sm, Art& a)
         if (!models.count(rc.mesh)) { StaticMesh s; if (!ReadStaticMesh(sm, rc.mesh, s)) return false; models[rc.mesh] = s; }
         const StaticMesh& s = models[rc.mesh];
         std::vector<V3> pts;
-        auto add = [&](V3 p) { if (!NearAny(p, pts, 1e-4)) pts.push_back(p); };
+        Places seen(1e-4);
+        auto add = [&](V3 p) { if (!seen.Has(p)) { seen.Add(p); pts.push_back(p); } };
         V3 lo = v3(1e30, 1e30, 1e30), hi = v3(-1e30, -1e30, -1e30);
         auto grow = [&](V3 p) { lo = v3(std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)); hi = v3(std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)); };
         const V3 blo = v3(rc.box[0] - 0.02, rc.box[1] - 0.02, rc.box[2] - 0.02), bhi = v3(rc.box[3] + 0.02, rc.box[4] + 0.02, rc.box[5] + 0.02);
         auto inBox = [&](V3 p) { return p.x >= blo.x && p.y >= blo.y && p.z >= blo.z && p.x <= bhi.x && p.y <= bhi.y && p.z <= bhi.z; };
         bool round2 = false;
+        double mx0 = 1e30, mx1 = -1e30; Places all(1e-4);     // the whole model: from end to end, and how many places
+        for (const V3& p : s.pos) { mx0 = std::min(mx0, p.x); mx1 = std::max(mx1, p.x); if (!all.Has(p)) all.Add(p); }
+        // some of the model, and not from end to end: an attachment, not the whole gun come out different
+        auto some = [&] { return pts.size() >= 8 && pts.size() * 4 <= all.n * 3 && hi.x - lo.x <= 0.85 * (mx1 - mx0); };
         if (rc.rule == PR_MODULE) {
             // a piece is the module's when at most a quarter of its vertices are where the blaster model has one (and
-            // it isn't the power cell's)
-            for (size_t sc = 0; sc < s.sec.size(); ++sc)
-                for (const Piece& p : Pieces(s, (int)sc)) {
-                    int shared = 0;
-                    for (int v : p.v) if (NearAny(s.pos[v], blaster.pos, 0.001)) ++shared;
-                    if (shared * 4 > (int)p.v.size() || CellPiece(p.lo, p.hi)) continue;
-                    for (int v : p.v) { add(s.pos[v]); grow(s.pos[v]); }
+            // it isn't the power cell's). (v170) A mod's two models of the same gun needn't agree to the thousandth: if
+            // that finds no attachment, looser each time; and last, the pieces that stick out of the blaster's own outline.
+            if (!haveBlaster) return false;
+            static const double kLoose[] = { 0.001, 0.02, 0.1, 0.3, 0.0 };
+            for (double e : kLoose) {
+                pts.clear(); seen = Places(1e-4); lo = v3(1e30, 1e30, 1e30); hi = v3(-1e30, -1e30, -1e30);
+                Places bl(e > 0 ? e : 1.0);
+                if (e > 0) for (const V3& p : blaster.pos) bl.Add(p);
+                for (size_t sc = 0; sc < s.sec.size(); ++sc)
+                    for (const Piece& p : Pieces(s, (int)sc)) {
+                        if (CellPiece(p.lo, p.hi)) continue;
+                        if (e > 0) {
+                            int shared = 0;
+                            for (int v : p.v) if (bl.Has(s.pos[v])) ++shared;
+                            if (shared * 4 > (int)p.v.size()) continue;
+                        } else if (p.hi.x < bHi.x + 0.5 && p.hi.z < bHi.z + 0.5 && p.lo.z > bLo.z - 0.5) continue;
+                        for (int v : p.v) { add(s.pos[v]); grow(s.pos[v]); }
+                    }
+                if ((int)pts.size() == rc.n || some()) {
+                    if (e != kLoose[0]) ALOG("Game art: %s's attachment found another way (%g: a mod's model?)", rc.mesh, e);
+                    break;
                 }
+            }
             round2 = true;
         } else if (rc.rule == PR_BARREL) {
             // the pieces of the barrel's own material (but the cell's); its places that aren't the core's too
-            std::vector<V3> core;
+            if (s.sec.size() < 2) { ALOG("Game art: %s is all one material here (a mod's model?) - its barrel stays on it", rc.mesh); return false; }
+            Places core(0.001);
             const StaticMesh::Sec& c1 = s.sec[1];
-            for (int i = 0; i < c1.nTris * 3; ++i) core.push_back(s.pos[s.idx[c1.first + i]]);
+            for (int i = 0; i < c1.nTris * 3; ++i) core.Add(s.pos[s.idx[c1.first + i]]);
             for (const Piece& p : Pieces(s, 0)) {
                 if (CellPiece(p.lo, p.hi)) continue;
-                for (int v : p.v) { grow(s.pos[v]); if (!NearAny(s.pos[v], core, 0.001)) add(s.pos[v]); }
+                for (int v : p.v) { grow(s.pos[v]); if (!core.Has(s.pos[v])) add(s.pos[v]); }
             }
             round2 = true;
         } else if (rc.rule == PR_PIECES) {
@@ -1415,14 +1536,11 @@ bool MakeParts(const Package& sm, Art& a)
             // A mod's model. The DC-17m's attachments are told from what the blaster hasn't got, which holds for another
             // model of them too - as long as that's an attachment, not the whole gun come out different: some of the model,
             // and not from end to end. The other parts are boxes measured on the game's own models: those guns stay whole.
-            V3 mlo = v3(1e30, 1e30, 1e30), mhi = v3(-1e30, -1e30, -1e30);
-            for (const V3& p : s.pos) { mlo.x = std::min(mlo.x, p.x); mhi.x = std::max(mhi.x, p.x); }
-            std::vector<V3> all;
-            for (const V3& p : s.pos) if (!NearAny(p, all, 1e-4)) all.push_back(p);
-            fits = round2 && cnt >= 8 && cnt * 4 <= (int)all.size() * 3 && hi.x - lo.x <= 0.85 * (mhi.x - mlo.x);
+            fits = round2 && some();
             ALOG("Game art: part %d of %s came out with %d points (the game's own has %d: a mod's model?)%s", pi, rc.mesh, cnt, rc.n,
                  fits ? " - used as it is" : " - that gun is drawn whole");
         }
+        if (fits && used + cnt > cap) ALOG("Game art: part %d of %s has too many points (%d)", pi, rc.mesh, cnt);
         if (!fits || used + cnt > cap) return false;
         PartPts& o = a.part[pi];
         for (int i = 0; i < cnt; ++i) Put3(a.partPt[used + i], pts[i]);
@@ -1545,19 +1663,27 @@ int Art_Load(const char* gameData, Art& out, ArtLogFn log)
     if (!okP) ALOG("Game art: %sTextures/pickuptextures.utx can't be read", root.c_str());
     if (!okF) ALOG("Game art: %sTextures/framefx.utx can't be read", root.c_str());
     if (!okS) ALOG("Game art: %sStaticMeshes/weapons.usx can't be read", root.c_str());
+    ALOG("Game art: files (version, bytes): hudarms %d, %ld; hudarmstextures %d, %ld; pickuptextures %d, %ld; framefx %d, %ld; weapons %d, %ld",
+         anim.ver, anim.size, tex.ver, tex.size, pick.ver, pick.size, fx.ver, fx.size, sm.ver, sm.size);
     int got = 0;
+    // (v170) Each piece on its own: one too big for the memory left used to take every other with it, the ones read too.
+    auto make = [&](int bit, const char* what, const std::function<bool()>& f) {
+        try { if (f()) got |= bit; }
+        catch (...) { ALOG("Game art: not enough memory to read the %s", what); }
+    };
     SkelMesh hands; HandPoses hp;
-    bool okH = okA && ReadSkelMesh(anim, "HudArmsHands", hands) && ReadHandPoses(anim, hands, hp);
+    bool okH = false;
+    make(0, "commando's hand", [&] { return okH = okA && ReadSkelMesh(anim, "HudArmsHands", hands) && ReadHandPoses(anim, hands, hp); });
     if (okA && !okH) ALOG("Game art: the commando's hand (HudArmsHands) can't be read");
-    if (okH && okT && MakeGlove(tex, hands, hp, out)) got |= ART_GLOVE;
-    if (okH && MakeGrips(anim, hp, out)) got |= ART_GRIPS;
-    if (okA && okT && MakeDisplays(anim, tex, out)) got |= ART_DISPLAYS;
-    if (okA && okT && MakeCells(anim, tex, out)) got |= ART_CELLS;
-    if (okS && okP && MakeRound(sm, pick, out)) got |= ART_ROUND;
-    if (okA && okT && okS && MakeTrMags(anim, tex, sm, out)) got |= ART_TRMAGS;
-    if (okF && MakeScope(fx, out)) got |= ART_SCOPE;
-    if (okS && MakeParts(sm, out)) got |= ART_PARTS;
-    if (okS && MakeUnders(sm, out)) got |= ART_UNDER;
+    make(ART_GLOVE, "glove", [&] { return okH && okT && MakeGlove(tex, hands, hp, out); });
+    make(ART_GRIPS, "grip hands", [&] { return okH && MakeGrips(anim, hp, out); });
+    make(ART_DISPLAYS, "ammo counters", [&] { return okA && okT && MakeDisplays(anim, tex, out); });
+    make(ART_CELLS, "power cells", [&] { return okA && MakeCells(anim, tex, out); });
+    make(ART_ROUND, "anti-armour round", [&] { return okS && okP && MakeRound(sm, pick, out); });
+    make(ART_TRMAGS, "Trandoshan magazines", [&] { return okA && okT && okS && MakeTrMags(anim, tex, sm, out); });
+    make(ART_SCOPE, "scope overlay", [&] { return okF && MakeScope(fx, out); });
+    make(ART_PARTS, "gun parts", [&] { return okS && MakeParts(sm, out); });
+    make(ART_UNDER, "gun undersides", [&] { return okS && MakeUnders(sm, out); });
     return got;
 }
 
