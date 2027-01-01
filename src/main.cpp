@@ -151,8 +151,13 @@ void LoadConfig(const char* ini)
     c.hudFov             = IniFloat(ini, "HudFov",             c.hudFov);
     c.visorFov           = IniFloat(ini, "VisorFov",           c.visorFov);
     if (!(c.visorFov >= 0.0f)) c.visorFov = 100.0f; if (c.visorFov > 150.0f) c.visorFov = 150.0f;
+    c.visorHeight        = IniFloat(ini, "VisorHeight",        c.visorHeight);
+    if (!(c.visorHeight >= 0.70f && c.visorHeight <= 2.00f)) c.visorHeight = 1.0f;
     c.hudUp              = IniFloat(ini, "HudUp",              c.hudUp);
     c.hudWidth           = IniFloat(ini, "HudWidth",           c.hudWidth);
+    c.squadHudInset      = IniFloat(ini, "SquadHudInset",      c.squadHudInset);
+    if (!(c.squadHudInset >= 0.0f && c.squadHudInset <= 25.0f)) c.squadHudInset = 0.0f;
+    c.fixVisorIcons      = IniBool (ini, "FixVisorIcons",      c.fixVisorIcons);
     c.hud3D              = IniBool (ini, "Hud3D",              c.hud3D);
     c.hudDistance        = IniFloat(ini, "HudDistance",        c.hudDistance);
     if (!(c.hudDistance >= 0.1f)) c.hudDistance = 0.1f; if (c.hudDistance > 10.0f) c.hudDistance = 10.0f;
@@ -178,6 +183,7 @@ void LoadConfig(const char* ini)
         c.bodyArmStretch = best;
     }
     c.commandoGloves     = IniBool (ini, "CommandoGloves",     c.commandoGloves);
+    c.moddedAssetCompat  = IniBool (ini, "ModdedAssetCompat",  c.moddedAssetCompat);
     c.hideFrameFx        = IniBool (ini, "HideFrameFx",        c.hideFrameFx);
     c.screenTint         = IniBool (ini, "ScreenTint",         c.screenTint);
     c.gameVisor          = IniBool (ini, "GameVisor",          c.gameVisor);
@@ -214,6 +220,7 @@ void LoadConfig(const char* ini)
     if (!(c.atteViewUp >= -0.3f && c.atteViewUp <= 0.6f)) c.atteViewUp = 0.15f;
     c.dualPistols        = IniBool (ini, "DualPistols",        c.dualPistols);
     c.physicalReload     = IniBool (ini, "PhysicalReload",     c.physicalReload);
+    c.blasterChargingHandle = IniBool(ini, "BlasterChargingHandle", c.blasterChargingHandle);
     c.reloadFirst        = IniBool (ini, "ReloadFirst",        c.reloadFirst);
     c.magHoldFwd         = IniFloat(ini, "MagHoldForward",     c.magHoldFwd);
     c.magHoldIn          = IniFloat(ini, "MagHoldPalm",        c.magHoldIn);
@@ -237,6 +244,13 @@ void LoadConfig(const char* ini)
         for (auto& s : snd) { char def[96]; snprintf(def, sizeof(def), "%s", s.v); GetPrivateProfileStringA("VR", s.k, def, s.v, 96, ini); }
     }
     c.holsters           = IniBool (ini, "Holsters",           c.holsters);
+    c.reviveHolster      = IniBool (ini, "ReviveHolster",      c.reviveHolster);
+    c.holsterReviveBack  = IniFloat(ini, "HolsterReviveBack",  c.holsterReviveBack);
+    c.holsterReviveSide  = IniFloat(ini, "HolsterReviveSide",  c.holsterReviveSide);
+    c.holsterReviveDown  = IniFloat(ini, "HolsterReviveDown",  c.holsterReviveDown);
+    c.shoulderGripCycle  = IniBool (ini, "ShoulderGripCycle",  c.shoulderGripCycle);
+    c.shoulderCycleHold  = IniFloat(ini, "ShoulderCycleHold",  c.shoulderCycleHold);
+    if (!(c.shoulderCycleHold >= 0.25f && c.shoulderCycleHold <= 4.0f)) c.shoulderCycleHold = 1.5f;
     c.gripMode           = IniInt  (ini, "GripMode",           c.gripMode);
     c.fastSwap           = IniBool (ini, "FastWeaponSwap",     c.fastSwap);
     c.pickupToHand       = IniBool (ini, "PickupToHand",       c.pickupToHand);
@@ -852,8 +866,9 @@ static HRESULT STDMETHODCALLTYPE hkDrawP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE
 // grip (which stays in your hand) and its body (which breaks open, down off the grip, to load it) - and the Wookiee
 // bowcaster without the magazine bar in the channel on top of it, or that bar alone - and the Wookiee rocket launcher
 // without its revolving drum, or the drum's frame alone, or one of its rockets alone, or the whole drum.
+bool RCVR_ModdedAssetCompat() { return g_cfg.moddedAssetCompat; }
 static bool PartsReady() { return (Art_Ready() & ART_PARTS) != 0; }
-static bool PartMade(int part) { return PartsReady() && g_art.part[part].n > 0; }   // (v165: each part on its own)
+static bool PartMade(int part) { return PartsReady() && (g_art.part[part].n > 0 || g_art.part[part].boxOnly); }   // (v165: each part on its own)
 static int  g_hideMag = 0;                 // filter for the next draws: 0 none, 1 no cell, 2 sniper module only, 3 anti-armour module only,
                                            // 4 no heavy repeater (TrandoshanRifle) magazine, 5 the blaster barrel only,
                                            // 6 the blaster model without its barrel (the bare core), 7 the bare core without its cell,
@@ -863,9 +878,11 @@ static int  g_hideMag = 0;                 // filter for the next draws: 0 none,
                                            // 18 the concussion rifle without its cell, 19 its grip alone, 20 its body alone, 21 its
                                            // cell alone, 22 the bowcaster without its magazine bar, 23 that bar alone, 24 the
                                            // rocket launcher without its drum, 25 the drum's frame alone (no rockets), 26 the
-                                           // rocket in its bottom tube alone, 27 the whole drum (frame and rockets)
+                                           // rocket in its bottom tube alone, 27 the whole drum (frame and rockets),
+                                           // 28 the DC-17m blaster without its charging handle, 29 without charging handle AND cell,
+                                           // 30 the DC-17m blaster's charging handle alone
 static bool MagMode(int mode) { return mode == 1 || mode == 4 || mode == 6 || mode == 7 || mode == 8 || mode == 11 || mode == 14 || mode == 16 ||
-                                       mode == 18 || mode == 19 || mode == 22 || mode == 24; }   // a filter
+                                       mode == 18 || mode == 19 || mode == 22 || mode == 24 || mode == 28 || mode == 29; }   // a filter
                                                                                              // that leaves something out (2 / 3 / 5 / 10
                                                                                              // draw a part alone)
 static int  g_hideMagDraws = 0;
@@ -878,9 +895,10 @@ void RCVR_SetMeshFilter(int mode)
 }
 void RCVR_SetHideMag(bool on) { RCVR_SetMeshFilter(on ? 1 : 0); }
 static bool ModuleOnlyDraw() { return g_hideMag == 2 || g_hideMag == 3 || g_hideMag == 5 || g_hideMag == 10 || g_hideMag == 15 || g_hideMag == 17 ||
-                                      g_hideMag == 20 || g_hideMag == 21 || g_hideMag == 23 || g_hideMag == 25 || g_hideMag == 26 || g_hideMag == 27; }
+                                      g_hideMag == 20 || g_hideMag == 21 || g_hideMag == 23 || g_hideMag == 25 || g_hideMag == 26 || g_hideMag == 27 ||
+                                      g_hideMag == 30; }
 struct MagFilt { IDirect3DIndexBuffer9* src; IDirect3DVertexBuffer9* vb; INT base; UINT minV, numV, si, n; int mode; IDirect3DIndexBuffer9* ib; UINT keep; bool none, whole; };
-static const int kMagFiltN = 48;           // (the gun, three modules on your chest, cells, magazines: each part of each model, per filter)
+static const int kMagFiltN = 96;           // (the gun, three modules on your chest, cells, magazines: each part of each model, per filter)
 static MagFilt g_magFilt[kMagFiltN];
 static int     g_numMagFilt = 0, g_magFiltNext = 0;
 static IDirect3DDevice9* g_magFiltDev = nullptr;
@@ -942,6 +960,11 @@ static bool g_magFiltOff = false;          // the gun's buffers change every fra
 static bool g_barrelCutBad = false, g_barrelSorted = false;
 static int  g_barrelBuilds = 0, g_barrelFound = 0;
 bool RCVR_BarrelCutOK() { return !g_magFiltOff && !g_barrelCutBad && PartMade(PART_BARREL); }
+// ...and for the DC-17m blaster's left-side charging handle (filters 28, 29, 30).
+static bool g_blHandleCutBad = false;
+static int  g_blHandleBuilds = 0, g_blHandleFound = 0;
+static bool IsBlHandleMode(int mode) { return mode >= 28 && mode <= 30; }
+bool RCVR_BlHandleCutOK() { return !g_magFiltOff && !g_blHandleCutBad && PartsReady() && g_art.part[PART_BLHANDLE].boxOnly; }
 // The same for the Trandoshan SMG's clip and latch (filters 8, 10, 11): when they can't be cut out, the SMG is drawn
 // whole, its clip and latch where the model has them (motion.cpp then draws neither apart). Its model is one draw (one
 // material), so each build sees all of it: the first two builds that sort its pieces settle it.
@@ -976,7 +999,7 @@ static MagFilt* BuildMagFilt(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* ib, I
     MagFilt* f = BuildMagFiltImpl(dev, ib, vb0, base, minV, numV, si, n, mode);
     if (mode >= 5 && mode <= 7 && !g_barrelCutBad) {
         if (!g_barrelSorted) { g_barrelCutBad = true; Log("Attachments: the blaster model's pieces can't be sorted - its barrel stays part of the gun"); }
-        else if (++g_barrelBuilds >= 4 && g_barrelFound == 0) { g_barrelCutBad = true; Log("Attachments: no blaster barrel found in the blaster's model (another model?) - the barrel stays part of the gun"); }
+        else if (++g_barrelBuilds >= (g_art.part[PART_BARREL].boxOnly ? 16 : 4) && g_barrelFound == 0) { g_barrelCutBad = true; Log("Attachments: no blaster barrel found in the blaster's model (another model?) - the barrel stays part of the gun"); }
     }
     if (IsSmgMode(mode) && !g_smgCutBad) {
         if (!g_barrelSorted) { g_smgCutBad = true; Log("Physical reload: the SMG model's pieces can't be sorted - its clip and latch stay as the model has them"); }
@@ -998,6 +1021,10 @@ static MagFilt* BuildMagFilt(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* ib, I
         if (!g_barrelSorted) { g_rlCutBad = true; Log("Physical reload: the rocket launcher model's triangles can't be read - it reloads the game's way"); }
         else if (++g_rlBuilds >= 2 && g_rlFound == 0) { g_rlCutBad = true; Log("Physical reload: no drum found in the rocket launcher's model (another model?) - it reloads the game's way"); }
     }
+    if (IsBlHandleMode(mode) && !g_blHandleCutBad) {
+        if (!g_barrelSorted) { g_blHandleCutBad = true; Log("Physical reload: the DC-17m blaster model's triangles can't be sorted - charging handle stays fixed"); }
+        else if (++g_blHandleBuilds >= 8 && g_blHandleFound == 0) { g_blHandleCutBad = true; Log("Physical reload: no charging handle found in the DC-17m blaster model - charging handle stays fixed"); }
+    }
     return f;
 }
 static MagFilt* BuildMagFiltImpl(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* ib, IDirect3DVertexBuffer9* vb0, INT base, UINT minV, UINT numV, UINT si, UINT n, int mode)
@@ -1007,7 +1034,7 @@ static MagFilt* BuildMagFiltImpl(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* i
         static DWORD win = 0; static int builds = 0;
         DWORD now = GetTickCount();
         if (now - win > 2000) { win = now; builds = 0; }
-        if (++builds > 40) { g_magFiltOff = true; Log("Physical reload: the gun model's buffers change every frame - its own cell stays drawn"); }
+        if (++builds > 80) { g_magFiltOff = true; Log("Physical reload: the gun model's buffers change every frame - its own cell stays drawn"); }
     }
     MagFilt* f = &g_magFilt[g_numMagFilt < kMagFiltN ? g_numMagFilt++ : (g_magFiltNext++ % kMagFiltN)];
     if (f->ib) { f->ib->Release(); f->ib = nullptr; }
@@ -1074,6 +1101,65 @@ static MagFilt* BuildMagFiltImpl(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* i
     if (ni > keepCap) { free(keep); keep = (UINT*)malloc(ni * 2 * sizeof(UINT)); keepCap = keep ? ni * 2 : 0; }
     if (!keepCap) return f;
     UINT nk = 0, dropped = 0; int side = 0;
+    if (IsBlHandleMode(mode)) {
+        // DC-17m blaster left-side charging handle (RCR): 36 disjoint triangles inside PART_BLHANDLE.box.
+        // Mode 28: without handle; mode 29: without handle AND without cell (matching mode 1); mode 30: handle only.
+        g_barrelSorted = true;
+        if (mode == 29 && g_cfg.moddedAssetCompat && nv > 0) {
+            float dlo[3] = { 1e30f, 1e30f, 1e30f }, dhi[3] = { -1e30f, -1e30f, -1e30f };
+            for (UINT i = 0; i < nv; ++i)
+                for (int k = 0; k < 3; ++k) {
+                    float v = pos[i * 3 + k];
+                    if (v < dlo[k]) dlo[k] = v;
+                    if (v > dhi[k]) dhi[k] = v;
+                }
+            if (MagPiece(1, dlo, dhi)) {
+                f->none = false; f->whole = false; f->keep = 0;
+                return f;
+            }
+        }
+        const float* hb = g_art.part[PART_BLHANDLE].box;
+        const float pad = 0.06f;
+        auto inH = [&](const float* p) {
+            return p[0] >= hb[0] - pad && p[0] <= hb[3] + pad &&
+                   p[1] >= hb[1] - pad && p[1] <= hb[4] + pad &&
+                   p[2] >= hb[2] - pad && p[2] <= hb[5] + pad;
+        };
+        UINT nHandle = 0, nCell = 0;
+        for (UINT t = 0; t < n; ++t) {
+            const float* v0 = pos + (idx[t * 3] - lo) * 3;
+            const float* v1 = pos + (idx[t * 3 + 1] - lo) * 3;
+            const float* v2 = pos + (idx[t * 3 + 2] - lo) * 3;
+            bool hTri = inH(v0) && inH(v1) && inH(v2);
+            bool cTri = false;
+            if (mode == 29) {
+                const float* rb = bb + find((int)(idx[t * 3] - lo)) * 6;
+                cTri = MagPiece(1, rb, rb + 3);
+            }
+            nHandle += hTri; nCell += cTri;
+            bool k = (mode == 30) ? hTri : (mode == 28) ? !hTri : (!hTri && !cTri);
+            if (!k) { ++dropped; continue; }
+            keep[nk++] = idx[t * 3]; keep[nk++] = idx[t * 3 + 1]; keep[nk++] = idx[t * 3 + 2];
+        }
+        if (nHandle) ++g_blHandleFound;
+        f->none = false;
+        f->whole = dropped == 0;
+        if (dropped && nk) {
+            IDirect3DIndexBuffer9* nib = nullptr;
+            if (FAILED(dev->CreateIndexBuffer(nk * isz, D3DUSAGE_WRITEONLY, id.Format, g_devEx ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED, &nib, nullptr))) { f->none = MagMode(mode); return f; }
+            void* dst = nullptr;
+            if (FAILED(nib->Lock(0, nk * isz, &dst, 0)) || !dst) { nib->Release(); f->none = MagMode(mode); return f; }
+            for (UINT i = 0; i < nk; ++i) { if (isz == 2) ((uint16_t*)dst)[i] = (uint16_t)keep[i]; else ((uint32_t*)dst)[i] = keep[i]; }
+            nib->Unlock();
+            f->ib = nib; f->keep = nk / 3;
+        } else if (!nk) f->keep = 0;
+        static int bhl = 0;
+        if ((nHandle || nCell) && bhl++ < 10)
+            Log("Physical reload: DC-17m blaster charging handle, %s - %u of %u tris (handle %u, cell %u)",
+                mode == 28 ? "without handle" : mode == 29 ? "without handle & cell" : "handle only",
+                nk / 3, n, nHandle, nCell);
+        return f;
+    }
     if (IsSgMode(mode)) {
         // The shotgun: its slide is every piece most of whose points are the slide's; the shells painted in its window
         // are the long pieces all of whose points are theirs; its barrel assembly is the rest from the receiver's front
@@ -1229,13 +1315,86 @@ static MagFilt* BuildMagFiltImpl(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* i
                             nk / 3, n, nCell, nGrip, nBody);
         return f;
     }
+    // RCR / modded DC-17m fallback: when a module/barrel part was matched by its forward-most section box
+    // (boxOnly=true in art.cpp), classify the entire draw call directly against that section's non-cell bbox.
+    // This avoids rebuilding huge 10k-20k triangle buffers while keeping cells stripped where needed.
+    {
+        bool barrel = mode >= 5 && mode <= 7;
+        int  boxPart = barrel ? PART_BARREL : mode == 2 ? PART_SNIPER : mode == 3 ? PART_AA : -1;
+        if (boxPart >= 0 && PartsReady() && g_art.part[boxPart].boxOnly) {
+            const float* pb = g_art.part[boxPart].box;
+            float ncLo[3] = { 1e30f, 1e30f, 1e30f }, ncHi[3] = { -1e30f, -1e30f, -1e30f };
+            bool anyNC = false;
+            for (UINT i = 0; i < nv; ++i) {
+                int r = find((int)i);
+                const float* rb = bb + r * 6;
+                if (MagPiece(1, rb, rb + 3)) continue;
+                const float* p = pos + i * 3;
+                anyNC = true;
+                for (int k = 0; k < 3; ++k) { if (p[k] < ncLo[k]) ncLo[k] = p[k]; if (p[k] > ncHi[k]) ncHi[k] = p[k]; }
+            }
+            const float tol = 0.75f;
+            bool isPartSec = anyNC;
+            for (int k = 0; k < 3 && isPartSec; ++k) {
+                if (fabsf(ncLo[k] - pb[k]) > tol || fabsf(ncHi[k] - pb[3 + k]) > tol) isPartSec = false;
+            }
+            if (barrel) {
+                g_barrelSorted = true;
+                if (isPartSec) ++g_barrelFound;
+                if (mode == 5) {                         // blaster barrel alone
+                    f->none = false;
+                    f->whole = isPartSec;
+                    f->keep = isPartSec ? n : 0;
+                    if (isPartSec && mlogs++ < 14) Log("Attachments: blaster barrel (section box) - %u of %u triangles", n, n);
+                    return f;
+                }
+                if (isPartSec) {                         // bare core (mode 6 or 7): drop the entire barrel section
+                    f->none = false; f->whole = false; f->keep = 0;
+                    static int bl = 0;
+                    if (bl++ < 8) Log("Attachments: the bare DC-17 core - blaster barrel section dropped (%u triangles)", n);
+                    return f;
+                }
+                if (mode == 6) {                         // bare core keeping cells: draw non-barrel section whole
+                    f->none = false; f->whole = true; f->keep = n;
+                    return f;
+                }
+                // mode == 7 (no barrel AND no cell): fall through to normal MagPiece(1) / wholeCell check below
+            } else {                                     // mode 2 (sniper) or mode 3 (anti-armour) alone
+                if (!isPartSec) {
+                    f->none = false; f->whole = false; f->keep = 0;
+                    return f;
+                }
+                for (UINT t = 0; t < n; ++t) {
+                    int r = find((int)(idx[t * 3] - lo));
+                    const float* b = bb + r * 6;
+                    if (MagPiece(1, b, b + 3)) { ++dropped; continue; }
+                    keep[nk++] = idx[t * 3]; keep[nk++] = idx[t * 3 + 1]; keep[nk++] = idx[t * 3 + 2];
+                }
+                f->none = false;
+                f->whole = dropped == 0;
+                if (dropped && nk) {
+                    IDirect3DIndexBuffer9* nib = nullptr;
+                    if (SUCCEEDED(dev->CreateIndexBuffer(nk * isz, D3DUSAGE_WRITEONLY, id.Format, g_devEx ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED, &nib, nullptr))) {
+                        void* dst = nullptr;
+                        if (SUCCEEDED(nib->Lock(0, nk * isz, &dst, 0)) && dst) {
+                            for (UINT i = 0; i < nk; ++i) { if (isz == 2) ((uint16_t*)dst)[i] = (uint16_t)keep[i]; else ((uint32_t*)dst)[i] = keep[i]; }
+                            nib->Unlock();
+                            f->ib = nib; f->keep = nk / 3;
+                        } else nib->Release();
+                    }
+                } else if (!dropped) f->keep = n;
+                if (mlogs++ < 14) Log("Attachments: %s module (section box) - %u of %u triangles", mode == 2 ? "sniper" : "anti-armour", nk / 3, n);
+                return f;
+            }
+        }
+    }
     // part vertices per piece: list A (the module / barrel / SMG clip or latch) and, for the SMG without both, list B
     bool barrel = mode >= 5 && mode <= 7;        // the blaster barrel: a piece is barrel if it has any of its own points
     bool smg = IsSmgMode(mode);                  // the SMG's clip / latch: a piece is theirs when most of its points are
     int  listA = barrel ? PL_BARREL : mode == 2 ? PL_SNIPER : mode == 3 ? PL_AA : mode == 10 ? PL_SMGLATCH : smg ? PL_SMGCLIP : 0;
     int  listB = mode == 8 ? PL_SMGLATCH : 0;
     static int* cnt = nullptr; static UINT cntCap = 0;
-    if (listA) {
+    if (listA && !(barrel && mode == 7 && g_art.part[PART_BARREL].boxOnly)) {
         if (nv > cntCap) { free(cnt); cnt = (int*)malloc(nv * 2 * 3 * sizeof(int)); cntCap = cnt ? nv * 2 : 0; }
         if (!cntCap) return f;
         for (UINT i = 0; i < nv * 3; ++i) cnt[i] = 0;
@@ -1245,7 +1404,8 @@ static MagFilt* BuildMagFiltImpl(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* i
             if (listB && ModulePoint(listB, pos + i * 3)) cnt[r * 3 + 2] += 1;
         }
     }
-    auto isA = [&](int r) { return barrel ? cnt[r * 3 + 1] > 0 : cnt[r * 3 + 1] * 2 >= cnt[r * 3]; };
+    const bool skipBoxBarrel = barrel && mode == 7 && g_art.part[PART_BARREL].boxOnly;
+    auto isA = [&](int r) { return skipBoxBarrel ? false : barrel ? cnt[r * 3 + 1] > 0 : cnt[r * 3 + 1] * 2 >= cnt[r * 3]; };
     auto isB = [&](int r) { return listB && cnt[r * 3 + 2] * 2 >= cnt[r * 3]; };
     if (barrel || smg) {
         g_barrelSorted = true;                   // (read by BuildMagFilt for both)
@@ -1277,13 +1437,31 @@ static MagFilt* BuildMagFiltImpl(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* i
         return f;
     }
     int noBarrel = 0;
-    for (UINT t = 0; t < n; ++t) {
-        int r = find((int)(idx[t * 3] - lo));
-        const float* b = bb + r * 6;
-        if (barrel && isA(r)) { ++dropped; ++noBarrel; continue; }               // the bare core: no barrel
-        if (smg && (isA(r) || isB(r))) { ++dropped; continue; }                  // the SMG: no clip (nor latch)
-        if (MagPiece(mode == 7 ? 1 : mode, b, b + 3)) { ++dropped; side = b[1] < 0 ? -1 : 1; continue; }
-        keep[nk++] = idx[t * 3]; keep[nk++] = idx[t * 3 + 1]; keep[nk++] = idx[t * 3 + 2];
+    bool wholeCell = false;
+    if (g_cfg.moddedAssetCompat && (mode == 1 || mode == 7) && nv > 0) {
+        float dlo[3] = { 1e30f, 1e30f, 1e30f }, dhi[3] = { -1e30f, -1e30f, -1e30f };
+        for (UINT i = 0; i < nv; ++i)
+            for (int k = 0; k < 3; ++k) {
+                float v = pos[i * 3 + k];
+                if (v < dlo[k]) dlo[k] = v;
+                if (v > dhi[k]) dhi[k] = v;
+            }
+        if (MagPiece(1, dlo, dhi)) {
+            wholeCell = true;
+            dropped = n;
+            nk = 0;
+            side = dlo[1] < 0 ? -1 : 1;
+        }
+    }
+    if (!wholeCell) {
+        for (UINT t = 0; t < n; ++t) {
+            int r = find((int)(idx[t * 3] - lo));
+            const float* b = bb + r * 6;
+            if (barrel && isA(r)) { ++dropped; ++noBarrel; continue; }               // the bare core: no barrel
+            if (smg && (isA(r) || isB(r))) { ++dropped; continue; }                  // the SMG: no clip (nor latch)
+            if (MagPiece(mode == 7 ? 1 : mode, b, b + 3)) { ++dropped; side = b[1] < 0 ? -1 : 1; continue; }
+            keep[nk++] = idx[t * 3]; keep[nk++] = idx[t * 3 + 1]; keep[nk++] = idx[t * 3 + 2];
+        }
     }
     if (!dropped) {                              // no cell (or barrel, clip, latch) in this part of the gun
         static int nl = 0;

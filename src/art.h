@@ -31,9 +31,9 @@ struct TrMagMesh { const MagVert* v; int n; const unsigned int* tex; int tw, th;
 struct BodyGrip { int side; float wR[9]; float wT[3]; float q[15][4]; float bottom[3]; };
 // A part of a gun's third-person model (main.cpp ModulePoint): the model's own vertex places that make it (engine model
 // space: x forward, y right, z up) and their box (lo xyz, hi xyz).
-struct PartPts { const float (*p)[3]; int n; float box[6]; };
+struct PartPts { const float (*p)[3]; int n; float box[6]; bool boxOnly; };
 enum { PART_SNIPER, PART_AA, PART_BARREL, PART_SMGCLIP, PART_SMGLATCH, PART_SGSLIDE, PART_SGSHELLS, PART_CCCELL, PART_CCGRIP,
-       PART_BCSHELL, PART_RLDRUM, PART_RLROCKETS, PART_RLROCKA, PART_N };
+       PART_BCSHELL, PART_RLDRUM, PART_RLROCKETS, PART_RLROCKA, PART_BLHANDLE, PART_N };
 // The underside of a gun's third-person model (motion.cpp GunUnderside: where your other hand holds it from below), from
 // its triangles: at x0 + i * step along the barrel (engine model space: x forward, z up), the lowest point of its surface
 // within a narrow band either side of its centre line (y = yc) - not inside it, as the nearest vertices could put it.
@@ -54,7 +54,8 @@ static const int kHandTexW = 512, kHandTexH = 512;
 static const int kNumGripMeshes = 10;              // 0 rifle grip, 1 pistol grip, 2-7 the Trandoshan, Wookiee and Geonosian guns, 8-9 left hands
 static const int kAmmoTexW = 256, kAmmoTexH = 256; // premultiplied alpha, A8R8G8B8
 static const int kMagTexW = 256, kMagTexH = 256;
-static const int kRoundVerts = 786, kRoundMax = 4096;
+static const int kRoundVerts = 786;
+static const int kMaxRoundVerts = 8192;
 static const float kRoundRadius = 2.7202f, kRoundNose = 9.5582f, kRoundTail = -9.4800f;   // the round's size (model units)
 static const int kRoundTexW = 256, kRoundTexH = 256;
 static const int kNumTrMagMesh = 4;                // TrandoshanRifle, (the SMG: none), TrandoshanShotgun, TrandoshanConc
@@ -91,10 +92,10 @@ struct Art {
     DVert dispVert[456];
     unsigned int ammoTex[kAmmoTexW * kAmmoTexH];
     MagMesh magMesh[2];
-    MagVert magVert[3000];                         // (936 in the game's own; a mod's model can have more)
+    MagVert magVert[12000];                        // (936 in the game's own; a mod's model can have more)
     unsigned int magTex[kMagTexW * kMagTexH];
-    RoundVert roundVert[kRoundMax];
-    int roundN;                                    // (kRoundVerts in the game's own; a mod's model can differ, v170)
+    RoundVert roundVert[kMaxRoundVerts];
+    int roundVertCount;
     unsigned int roundTex[kRoundTexW * kRoundTexH];
     TrMagMesh trMag[kNumTrMagMesh];
     MagVert trVert[4096];
@@ -114,4 +115,4 @@ void Art_Start();                                  // (main.cpp, once) read them
 // The reader itself (the test harness calls it directly): the game's GameData folder (ending in a slash or a
 // backslash), where to put what it makes, and a log. Returns the pieces it made.
 typedef void (*ArtLogFn)(const char* fmt, ...);
-int  Art_Load(const char* gameData, Art& out, ArtLogFn log);
+int  Art_Load(const char* gameData, Art& out, ArtLogFn log, bool moddedCompat = true);

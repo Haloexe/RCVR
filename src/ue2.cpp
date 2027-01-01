@@ -2840,7 +2840,200 @@ static inline uint8_t* CanvasData(void* cu) { return *(uint8_t**)((uint8_t*)cu +
 float VR_HudEyeShift();
 bool  VR_HudCameraShift(float depth, float size, float dist, FVector& d);
 void  RCVR_SetVisorPart(int part);                    // main.cpp: the 3D visor's next draws: 1 its glass only, 2 its frame only, 0 all
-static void HudMoveVerts(void* cu, int start)
+
+static bool IsVisorIconMaterial(void* mat)
+{
+    if (!mat) return false;
+    static void* cacheMat[64]; static bool cacheHit[64]; static unsigned gen = 0;
+    if (gen != UE2_ObjectsGen()) { gen = UE2_ObjectsGen(); memset(cacheMat, 0, sizeof(cacheMat)); }   // (freed ones' addresses get reused)
+    size_t slot = ((uintptr_t)mat >> 4) & 63;
+    if (cacheMat[slot] != mat) {
+        cacheMat[slot] = mat; cacheHit[slot] = false;
+        const char* nm = (pGetName && LooksLikeUObject(mat)) ? pGetName(mat, nullptr) : nullptr;
+        // Only world-anchored / center marker atlases — NOT CloneVisorIcons (which carries the perimeter HUD & squad panel)
+        if (nm && (strstr(nm, "LargeVisorIcons") || strstr(nm, "MPVisorIcons") || strstr(nm, "MarkerArrows") || strstr(nm, "HUD_Use")))
+            cacheHit[slot] = true;
+    }
+    return cacheHit[slot];
+}
+
+static void* FindPlainTexture(bool& isHD);
+
+// Replace RCR's mis-drawn CloneVisorIcons squad position / stance tiles (e.g. (0,8) Sniper accidentally drawn with
+// Anti-Armor's thick inner ring, and horizontally squashed cells) with the crisp plain Texture LargeVisorIcons_HD
+// (or stock LargeVisorIcons), avoiding RCR's TexReticleScaler wrapper.
+static bool TryRemapSquadIcon(void*& mat, float& u1, float& v1, float& u2, float& v2)
+{
+    if (!g_cfg.fixVisorIcons || g_hudScope <= 0 || !mat || !pGetName || !LooksLikeUObject(mat)) return false;
+
+    static unsigned s_gen = 0;
+    static void* s_cvi = nullptr;
+    static void* s_notCvi[16] = {};
+    static int   s_notCviN = 0;
+    static bool  s_targetSearched = false;
+    static void* s_targetTex = nullptr;
+    static bool  s_targetIsHD = false;
+
+    unsigned gen = UE2_ObjectsGen();
+    if (gen != s_gen) {
+        s_gen = gen;
+        s_cvi = nullptr;
+        s_notCviN = 0;
+        s_targetSearched = false;
+        s_targetTex = nullptr;
+        s_targetIsHD = false;
+    }
+
+    if (mat != s_cvi) {
+        for (int i = 0; i < s_notCviN; ++i)
+            if (s_notCvi[i] == mat) return false;
+        const char* nm = pGetName((UObjectPtr)mat, nullptr);
+        if (nm && strcmp(nm, "CloneVisorIcons") == 0) {
+            s_cvi = mat;
+        } else {
+            if (s_notCviN < 16) s_notCvi[s_notCviN++] = mat;
+            return false;
+        }
+    }
+
+    // CloneVisorIcons icon grid in UHelmet::DrawHUD uses 256x512 virtual divisors, 25x25 tiles spaced by 27 px:
+    //   u1 = (229 - ix * 27) / 256,  u2 = (254 - ix * 27) / 256
+    //   v1 = (485 - iy * 27) / 512,  v2 = (510 - iy * 27) / 512
+    const float uPx1 = u1 * 256.0f, uPx2 = u2 * 256.0f;
+    const float vPx1 = v1 * 512.0f, vPx2 = v2 * 512.0f;
+    if (fabsf((uPx2 - uPx1) - 25.0f) >= 1.5f || fabsf((vPx2 - vPx1) - 25.0f) >= 1.5f) return false;
+
+    const int ix = (int)floorf((229.0f - uPx1) / 27.0f + 0.5f);
+    const int iy = (int)floorf((485.0f - vPx1) / 27.0f + 0.5f);
+    if (fabsf(uPx1 - (229.0f - ix * 27.0f)) >= 1.5f || fabsf(vPx1 - (485.0f - iy * 27.0f)) >= 1.5f) return false;
+    if (!((ix == 0 && iy >= 0 && iy <= 9) || (ix == 1 && iy >= 0 && iy <= 7))) return false;
+
+    if (!s_targetSearched) {
+        s_targetSearched = true;
+        s_targetTex = FindPlainTexture(s_targetIsHD);
+        Log("Squad icons: CloneVisorIcons remap target = %s",
+            s_targetTex ? (s_targetIsHD ? "Texture LargeVisorIcons_HD (square HD)" : "none (the original game's icons: left as they are)")
+                        : "not found (CloneVisorIcons left as they are)");
+    }
+    // (v171) Only onto the Remaster's HD sheet: the original game's own icons are right as they are. And looked for once a
+    // level: looking again at every icon went through every object in the game each time.
+    if (!s_targetTex || !s_targetIsHD) return false;
+    if (!UE2_IsLive(s_targetTex)) {
+        s_targetTex = nullptr;
+        s_targetSearched = false;
+        return false;
+    }
+
+    const int r = 9 - iy;
+    v1 = (r * 40.0f) / 512.0f;
+    v2 = ((r + 1) * 40.0f) / 512.0f;
+    if (s_targetIsHD) {
+        u1 = (ix == 0 ? 113.0f : 60.0f) / 512.0f;
+        u2 = (ix == 0 ? 153.0f : 100.0f) / 512.0f;
+    } else {
+        u1 = (ix == 0 ? 80.0f : 40.0f) / 128.0f;
+        u2 = (ix == 0 ? 120.0f : 80.0f) / 128.0f;
+    }
+    mat = s_targetTex;
+
+    static int logs = 0;
+    if (logs < 12) {
+        ++logs;
+        Log("Squad icons: remapped CloneVisorIcons cell (%d,%d) -> %s (uv %.3f..%.3f, %.3f..%.3f)",
+            ix, iy, s_targetIsHD ? "LargeVisorIcons_HD" : "LargeVisorIcons", u1, u2, v1, v2);
+    }
+    return true;
+}
+
+// Patch RCHDEngine.dll's USER32 imports (GetActiveWindow / GetWindowRect) so UTexReticleScaler,
+// UTexResScaler and UTexObjectiveScaler always see the game's own client aspect ratio in VR
+// (avoiding identity/4:3 fallback matrices when SteamVR takes focus or the window has borders).
+typedef HWND (WINAPI* GetActiveWindow_t)();
+typedef BOOL (WINAPI* GetWindowRect_t)(HWND, LPRECT);
+static GetActiveWindow_t oRchdGetActive = nullptr;
+static GetWindowRect_t   oRchdGetRect   = nullptr;
+static bool              g_rchdPatched  = false;
+
+static HWND WINAPI hkRchdGetActiveWindow()
+{
+    HWND w = oRchdGetActive ? oRchdGetActive() : GetActiveWindow();
+    if (!g_cfg.fixVisorIcons) return w;
+    HWND gw = RCVR_GameWindow();
+    if (gw && IsWindow(gw)) {
+        DWORD pid = 0;
+        if (!w) return gw;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid != GetCurrentProcessId()) return gw;
+    }
+    return w;
+}
+static BOOL WINAPI hkRchdGetWindowRect(HWND hWnd, LPRECT lpRect)
+{
+    BOOL ok = oRchdGetRect ? oRchdGetRect(hWnd, lpRect) : GetWindowRect(hWnd, lpRect);
+    if (!g_cfg.fixVisorIcons || !lpRect) return ok;
+    HWND gw = RCVR_GameWindow();
+    if (gw && hWnd == gw && IsWindow(gw)) {
+        RECT cr = {};
+        if (GetClientRect(gw, &cr) && cr.right - cr.left >= 320 && cr.bottom - cr.top >= 200) {
+            *lpRect = cr;
+            ok = TRUE;
+        }
+    }
+    if (!ok || (lpRect->right - lpRect->left) < 320 || (lpRect->bottom - lpRect->top) < 200) {
+        // Fallback to 16:9 (matching RCR's LargeVisorIcons_HD authoring aspect) instead of identity matrix
+        lpRect->left = 0; lpRect->top = 0; lpRect->right = 1920; lpRect->bottom = 1080;
+        ok = TRUE;
+    }
+    static int logs = 0;
+    if (logs < 4) {
+        ++logs;
+        int w = lpRect->right - lpRect->left, h = lpRect->bottom - lpRect->top;
+        Log("RCHDEngine scaler rect: %dx%d (aspect %.4f, hwnd %p, game %p)", w, h, h > 0 ? (float)w / (float)h : 0.0f, hWnd, gw);
+    }
+    return ok;
+}
+static void PatchRCHDEngineIAT()
+{
+    if (g_rchdPatched) return;
+    HMODULE mod = GetModuleHandleA("RCHDEngine.dll");
+    if (!mod) return;
+    uint8_t* base = (uint8_t*)mod;
+    auto* dos = (IMAGE_DOS_HEADER*)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    auto* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || !dir.Size) return;
+    int patched = 0;
+    for (auto* imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imp->Name; ++imp) {
+        const char* dll = (const char*)(base + imp->Name);
+        if (_stricmp(dll, "USER32.dll") != 0) continue;
+        if (!imp->OriginalFirstThunk || !imp->FirstThunk) continue;
+        auto* oft = (IMAGE_THUNK_DATA*)(base + imp->OriginalFirstThunk);
+        auto* ft  = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
+        for (; oft->u1.AddressOfData && ft->u1.Function; ++oft, ++ft) {
+            if (IMAGE_SNAP_BY_ORDINAL(oft->u1.Ordinal)) continue;
+            auto* ibn = (IMAGE_IMPORT_BY_NAME*)(base + oft->u1.AddressOfData);
+            void** slot = (void**)&ft->u1.Function;
+            void* target = nullptr;
+            void** orig = nullptr;
+            if (strcmp((const char*)ibn->Name, "GetActiveWindow") == 0) { target = (void*)hkRchdGetActiveWindow; orig = (void**)&oRchdGetActive; }
+            else if (strcmp((const char*)ibn->Name, "GetWindowRect") == 0) { target = (void*)hkRchdGetWindowRect; orig = (void**)&oRchdGetRect; }
+            if (!target) continue;
+            DWORD oldP = 0;
+            if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldP)) {
+                *orig = *slot;
+                *slot = target;
+                VirtualProtect(slot, sizeof(void*), oldP, &oldP);
+                ++patched;
+            }
+        }
+    }
+    g_rchdPatched = true;
+    Log("RCHDEngine: IAT patched %d/2 USER32 scaler calls (FixVisorIcons=%d)", patched, g_cfg.fixVisorIcons ? 1 : 0);
+}
+
+static void HudMoveVerts(void* cu, int start, void* mat = nullptr)
 {
     int n = CanvasNum(cu); uint8_t* d = CanvasData(cu);
     if (!d || start < 0 || n <= start || n > 200000) return;
@@ -2858,6 +3051,7 @@ static void HudMoveVerts(void* cu, int start)
     // a Quest 3's view and past it. HUD width under that size is taken as it is, not on top of it.
     const float vk = VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass() ? g_cfg.visorHud * 0.01f : 1.0f;
     const float vw = wk < 0.995f ? fminf(wk, vk) : wk * vk;
+    const float sqShift = (VR_IsActive() && !VR_InScreenMode() && !VR_ScopePass()) ? g_cfg.squadHudInset * 0.01f : 0.0f;
     bool onVisor = false;
     if (g_visorPass) {                                       // the HUD drawn onto the game's visor: its own layout
         IDirect3DDevice9* dev = VR_Device();                 // (into the frame effects' texture - not the screen: a level
@@ -2867,7 +3061,7 @@ static void HudMoveVerts(void* cu, int start)
             if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) { offscreen = rt != bb; bb->Release(); }
             rt->Release();
         }
-        if (offscreen && fabsf(vw - 1.0f) < 0.005f && fabsf(vk - 1.0f) < 0.005f) return;   // (as the game lays it out)
+        if (offscreen && fabsf(vw - 1.0f) < 0.005f && fabsf(vk - 1.0f) < 0.005f && fabsf(sqShift) < 0.0005f) return;   // (as the game lays it out)
         onVisor = offscreen;
     }
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
@@ -2881,18 +3075,40 @@ static void HudMoveVerts(void* cu, int start)
         if (nFull++ == 0) Log("Helmet HUD: full-view layer left in place (%.0fx%.0f)", x1 - x0, y1 - y0);
         return;
     }
-    if (onVisor) {                                           // on the visor: brought in towards its middle
+    const bool isSquadPanel = (fabsf(sqShift) >= 0.0005f) &&
+                              (x0 >= -0.02f * W) && (x1 <= 0.36f * W) &&
+                              (y0 >= 0.56f * H) && (y1 <= 0.96f * H) &&
+                              ((x1 - x0) <= 0.32f * W) && ((y1 - y0) <= 0.35f * H);
+    if (onVisor) {                                           // on the visor: only brought in (or out) across it
+        if (g_cfg.fixVisorIcons && mat && IsVisorIconMaterial(mat)) {
+            static int vlogs = 0;
+            if (vlogs < 8) {
+                ++vlogs;
+                const char* nm = (pGetName && LooksLikeUObject(mat)) ? pGetName(mat, nullptr) : "?";
+                Log("Helmet HUD: visor icon '%s' kept un-squashed (%.1f..%.1f, %.1f..%.1f; canvas %.0fx%.0f cx=%.1f cy=%.1f)",
+                    nm ? nm : "?", x0, x1, y0, y1, W, H, cx, cy);
+            }
+            return;
+        }
         static int logs = 0; static float lastW = -1.0f, lastH = -1.0f;
         if ((vw != lastW || vk != lastH) && logs++ < 6) {
             lastW = vw; lastH = vk;
             Log("Helmet HUD: its readouts on the game's visor at %.0f%% of their width, %.0f%% of their height (Visor readouts' size, HUD width)", vw * 100.0f, vk * 100.0f);
         }
-        for (int i = start; i < n; ++i) { float* p = (float*)(d + (size_t)i * 24); p[0] = cx + (p[0] - cx) * vw; p[1] = cy + (p[1] - cy) * vk; }
+        const float addX = isSquadPanel ? (W * sqShift) : 0.0f;
+        if (isSquadPanel) {
+            static int sqLogs = 0; static float lastSq = -1.0f;
+            if (fabsf(sqShift - lastSq) > 0.001f && sqLogs++ < 6) {
+                lastSq = sqShift;
+                Log("Helmet HUD: bottom-left squad panel shifted inward by %.1f%% (%.1f px on %.0fx%.0f canvas)", sqShift * 100.0f, addX, W, H);
+            }
+        }
+        for (int i = start; i < n; ++i) { float* p = (float*)(d + (size_t)i * 24); p[0] = cx + (p[0] - cx) * vw + addX; p[1] = cy + (p[1] - cy) * vk; }
         return;
     }
     float sx, sy, dy;
     if (!VR_HudCanvasMap(W, H, sx, sy, dy)) {                // (HUD size 0: as the game lays it out - HUD width still)
-        if ((fabsf(wk - 1.0f) < 0.005f && VR_HudEyeShift() == 0.0f) || g_cfg.hudFov > 1.0f || g_rcvrOwnDraw) return;
+        if ((fabsf(wk - 1.0f) < 0.005f && fabsf(sqShift) < 0.0005f && VR_HudEyeShift() == 0.0f) || g_cfg.hudFov > 1.0f || g_rcvrOwnDraw) return;
         sx = wk; sy = 1.0f; dy = 0.0f;
     } else sx *= wk;
     const float ex = VR_HudEyeShift() * 0.5f * W;            // ("3D HUD": each eye its own, the HUD at its distance)
@@ -2903,24 +3119,25 @@ static void HudMoveVerts(void* cu, int start)
         ++nLog;
         Log("  HUD element %2d: x %4.0f..%4.0f  y %4.0f..%4.0f  (%d verts)", nLog, x0, x1, y0, y1, n - start);
     }
+    const float addX = isSquadPanel ? (W * sqShift * sx) : 0.0f;
     for (int i = start; i < n; ++i) {
         float* p = (float*)(d + (size_t)i * 24);
-        p[0] = cx + (p[0] - cx) * sx + ex;
+        p[0] = cx + (p[0] - cx) * sx + ex + addX;
         p[1] = cy + (p[1] - cy) * sy + dy;
     }
 }
 
 // RAII around each hooked canvas call: note where the vertex list was, move what was added.
 struct HudGen {
-    void* cu; int start; unsigned fl; bool on;
-    explicit HudGen(void* c) : cu(c), start(0), fl(g_canvasFlushes), on(false)
+    void* cu; void* mat; int start; unsigned fl; bool on;
+    explicit HudGen(void* c, void* m = nullptr) : cu(c), mat(m), start(0), fl(g_canvasFlushes), on(false)
     {
         if (g_genDepth++ == 0 && g_hudScope > 0 && g_hudFxScope == 0 && cu) { on = true; start = CanvasNum(cu); }
     }
     ~HudGen()
     {
         --g_genDepth;
-        if (on) HudMoveVerts(cu, g_canvasFlushes != fl ? 0 : start);
+        if (on) HudMoveVerts(cu, g_canvasFlushes != fl ? 0 : start, mat);
     }
 };
 
@@ -2930,6 +3147,7 @@ void Motion_NoteHelmet(void* helmet);
 static void __fastcall hkDrawHUD(void* self, void* edx, void* vp, void* ri)
 {
     if (VR_ScopePass()) return;                                    // no HUD in the scope's view
+    if (!g_rchdPatched) PatchRCHDEngineIAT();
     Motion_NoteHelmet(self);                                       // its own crosshairs (sniper...) to hide
     NightVision_NoteHelmet(self);                                  // (also from DrawHelmet, which calls this)
     ++g_hudScope;
@@ -3016,11 +3234,26 @@ static void __fastcall hkSetupVision(void* self, void* edx, void* vp)
 }
 static HelmetDraw_t oDrawHelmet = nullptr, oSetWorkingTarget = nullptr, oAccumulateWT = nullptr, oMipWT = nullptr, oDrawAccum = nullptr;
 static void VisorPutBack();
+static int     g_offScale3D = -2;
+static int     g_nmSetScale3D = -1;
+static bool    g_visorScaled = false;
+static FVector g_visorOrigScale3D = { 1.0f, 1.0f, 1.0f };
+static void*   g_visorScaledActor = nullptr;
 static void __fastcall hkDrawHelmet(void* self, void* edx, void* vp, void* ri)
 {
     FxTrace(" helmet");
     if (!VR_ScopePass()) { NightVision_NoteHelmet(self); NightVision_BeforeHelmet(VR_Device()); }
     oDrawHelmet(self, edx, vp, ri);
+    if (g_visorScaled) {
+        if (g_visorScaledActor && UE2_IsLive(g_visorScaledActor) && g_offScale3D >= 0) {
+            struct { FVector v; uint8_t pad[16]; } ps = {};
+            ps.v = g_visorOrigScale3D;
+            CallFn(g_visorScaledActor, "SetDrawScale3D", g_nmSetScale3D, &ps);
+            *(FVector*)((uint8_t*)g_visorScaledActor + g_offScale3D) = g_visorOrigScale3D;
+        }
+        g_visorScaled = false;
+        g_visorScaledActor = nullptr;
+    }
     VisorPutBack();                                                // (the menus drawn after it see the player's own setting)
 }
 
@@ -3153,6 +3386,39 @@ static void __fastcall hkActorSceneRender(void* self, void* edx, void* ri)
     oActorSceneRender(self, edx, ri);
     RCVR_SetVisorPart(0);
 }
+static int FindScale3DOffset(void* actor)
+{
+    if (!actor || !LooksLikeUObject(actor)) return -1;
+    int off = UE2_PropOffsetIn("Actor", "DrawScale3D");
+    if (off >= 0x28 && off < 0x2000 && !IsBadReadPtr((uint8_t*)actor + off, sizeof(FVector))) {
+        FVector v = *(FVector*)((uint8_t*)actor + off);
+        if (v.X > 0.05f && v.Y > 0.05f && v.Z > 0.05f && v.X < 20.0f && v.Y < 20.0f && v.Z < 20.0f) {
+            Log("Visor height: Actor.DrawScale3D found at +0x%X (%.3f, %.3f, %.3f)", off, v.X, v.Y, v.Z);
+            return off;
+        }
+    }
+    // Probe fallback using SetDrawScale3D
+    static uint8_t before[0x800];
+    if (IsBadReadPtr(actor, sizeof(before))) { Log("Visor height: Actor.DrawScale3D not found - the visor keeps its height"); return -1; }
+    memcpy(before, actor, sizeof(before));
+    struct { FVector v; uint8_t pad[16]; } ps = {};
+    ps.v = { 1.23456f, 1.34567f, 1.45678f };
+    if (CallFn(actor, "SetDrawScale3D", g_nmSetScale3D, &ps)) {
+        for (int o = 0x30; o + (int)sizeof(FVector) <= (int)sizeof(before); o += 4) {
+            FVector c = *(FVector*)((uint8_t*)actor + o);
+            if (c.X == ps.v.X && c.Y == ps.v.Y && c.Z == ps.v.Z) {
+                FVector orig = *(FVector*)(before + o);
+                ps.v = orig;
+                CallFn(actor, "SetDrawScale3D", g_nmSetScale3D, &ps);
+                *(FVector*)((uint8_t*)actor + o) = orig;
+                Log("Visor height: DrawScale3D found by probe at +0x%X (%.3f, %.3f, %.3f)", o, orig.X, orig.Y, orig.Z);
+                return o;
+            }
+        }
+    }
+    Log("Visor height: could not locate Actor.DrawScale3D - vertical visor stretch disabled");
+    return -1;
+}
 static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, void* actor, void* camActor,
                                      const FVector* loc, const FRotator* rot, float fov, int flag)
 {
@@ -3187,16 +3453,39 @@ static void* __fastcall hkActorScene(void* self, void* edx, void* vp, void* rt, 
                 rot = &turned;
                 up = g_cfg.hudUp;
             }
-            static float lastF = -1.0f, lastUp = 1e9f;
+            float vh = g_cfg.visorHeight;
+            if (!(vh >= 0.70f && vh <= 2.00f)) vh = 1.0f;
+            if (fabsf(vh - 1.0f) > 0.005f) {
+                if (g_offScale3D == -2) g_offScale3D = FindScale3DOffset(actor);
+                if (g_offScale3D >= 0) {
+                    FVector cur = *(FVector*)((uint8_t*)actor + g_offScale3D);
+                    if (cur.X > 0.01f && cur.Y > 0.01f && cur.Z > 0.01f && cur.X < 50.0f && cur.Y < 50.0f && cur.Z < 50.0f) {
+                        if (!g_visorScaled) {
+                            g_visorOrigScale3D = cur;
+                            g_visorScaledActor = actor;
+                            g_visorScaled = true;
+                        }
+                        struct { FVector v; uint8_t pad[16]; } ps = {};
+                        ps.v = { g_visorOrigScale3D.X, g_visorOrigScale3D.Y, g_visorOrigScale3D.Z * vh };
+                        if (CallFn(actor, "SetDrawScale3D", g_nmSetScale3D, &ps)) {
+                            *(FVector*)((uint8_t*)actor + g_offScale3D) = ps.v;
+                        } else {
+                            g_visorScaled = false;
+                            g_visorScaledActor = nullptr;
+                        }
+                    }
+                }
+            }
+            static float lastF = -1.0f, lastUp = 1e9f, lastVh = -1.0f;
             static int logs = 0;
-            if ((fabsf(f - lastF) > 0.05f || fabsf(up - lastUp) > 0.05f) && logs < 24) {
-                ++logs; lastF = f; lastUp = up;
+            if ((fabsf(f - lastF) > 0.05f || fabsf(up - lastUp) > 0.05f || fabsf(vh - lastVh) > 0.01f) && logs < 24) {
+                ++logs; lastF = f; lastUp = up; lastVh = vh;
                 if (want > 1.0f)
                     Log("Visor: the game's 3D visor drawn at %.1f degrees - its HUD spread over %.0f degrees (Visor size; %.2f of its own size, "
-                        "which the headset view's %.1f gives - the game's own field %.1f), raised %+.0f degrees (HUD height)",
-                        f, want, s, n, fov, up);
+                        "which the headset view's %.1f gives - the game's own field %.1f), height x%.2f (Visor height), raised %+.0f degrees (HUD height)",
+                        f, want, s, n, fov, vh, up);
                 else Log("Visor: the game's 3D visor drawn at the headset view's %.1f degrees (the game's own: %.1f) - at its own size "
-                         "(Visor size 0)", f, fov);
+                         "(Visor size 0), height x%.2f (Visor height)", f, fov, vh);
             }
             fov = f;
             // "3D HUD": each eye its own view of it - the visor's glass, 13 units in front of the camera, as at HUD distance
@@ -3438,14 +3727,16 @@ static void __fastcall hkDrawIcon(void* self, void* edx, void* mat, float a, flo
 {
     if (Motion_HideMaterial(mat)) return;
     Motion_NoteHudMaterial(mat, a, b, c, d);
-    HudGen gen(self);
+    void* origMat = mat;
+    TryRemapSquadIcon(mat, e, f, g, h);
+    HudGen gen(self, origMat);
     oDrawIcon(self, edx, mat, a, b, c, d, e, f, g, h);
 }
 static void __fastcall hkDrawIconC(void* self, void* edx, void* mat, float a, float b, float c, float d, float e, float f, float g, float h)
 {
     if (Motion_HideMaterial(mat)) return;
     Motion_NoteHudMaterial(mat, a, b, c, d);
-    HudGen gen(self);
+    HudGen gen(self, mat);
     oDrawIconC(self, edx, mat, a, b, c, d, e, f, g, h);
 }
 static void __fastcall hkDrawTile(void* self, void* edx, float x1, float y1, float x2, float y2, float u1, float v1, float u2, float v2, float z, void* mat, FColorRaw col)
@@ -3453,7 +3744,7 @@ static void __fastcall hkDrawTile(void* self, void* edx, float x1, float y1, flo
     TileNote(mat, x1, y1, x2, y2);
     if (Motion_HideMaterial(mat)) return;
     Motion_NoteHudMaterial(mat, x1, y1, x2, y2);
-    HudGen gen(self);
+    HudGen gen(self, mat);
     oDrawTile(self, edx, x1, y1, x2, y2, u1, v1, u2, v2, z, mat, col);
 }
 static void __fastcall hkDrawTileTri(void* self, void* edx, float x1, float y1, float x2, float y2, float u1, float v1, float u2, float v2, float z, void* mat, FColorRaw col)
@@ -3461,7 +3752,7 @@ static void __fastcall hkDrawTileTri(void* self, void* edx, float x1, float y1, 
     TileNote(mat, x1, y1, x2, y2);
     if (Motion_HideMaterial(mat)) return;
     Motion_NoteHudMaterial(mat, x1, y1, x2, y2);
-    HudGen gen(self);
+    HudGen gen(self, mat);
     oDrawTileTri(self, edx, x1, y1, x2, y2, u1, v1, u2, v2, z, mat, col);
 }
 static int __fastcall hkCUString(void* self, void* edx, int x, int y, const char* text, void* font, FColorRaw col, float sx, float sy, int flag)
@@ -3473,28 +3764,28 @@ static void __fastcall hkCURotIcon(void* self, void* edx, float r, void* mat, fl
 {
     if (Motion_HideMaterial(mat)) return;
     Motion_NoteHudMaterial(mat, a, b, c, d);
-    HudGen gen(self);
+    HudGen gen(self, mat);
     oCURotIcon(self, edx, r, mat, a, b, c, d, e, f, g, h, i, j);
 }
 static void __fastcall hkCURotTile12(void* self, void* edx, float a, float b, float c, float d, float e, float f, float g, float h, float i, float j, float k, float l, void* mat, FColorRaw col)
 {
     if (Motion_HideMaterial(mat)) return;
     Motion_NoteHudMaterial(mat, a, b, c, d);
-    HudGen gen(self);
+    HudGen gen(self, mat);
     oCURotTile12(self, edx, a, b, c, d, e, f, g, h, i, j, k, l, mat, col);
 }
 static void __fastcall hkCURotTile10(void* self, void* edx, float a, float b, float c, float d, float e, float f, float g, float h, float i, float j, void* mat, FColorRaw col)
 {
     if (Motion_HideMaterial(mat)) return;
     Motion_NoteHudMaterial(mat, a, b, c, d);
-    HudGen gen(self);
+    HudGen gen(self, mat);
     oCURotTile10(self, edx, a, b, c, d, e, f, g, h, i, j, mat, col);
 }
 static void __fastcall hkCUQuad(void* self, void* edx, void* verts, void* mat)
 {
     if (Motion_HideMaterial(mat)) return;
     Motion_NoteHudMaterial(mat, 0, 0, 0, 0);
-    HudGen gen(self);
+    HudGen gen(self, mat);
     oCUQuad(self, edx, verts, mat);
 }
 static void __fastcall hkCULine(void* self, void* edx, float a, float b, float c, float d, FColorRaw col)
@@ -4086,6 +4377,32 @@ static bool InObjTable(void* p)
     return d && i >= 0 && i < n && !IsBadReadPtr(d + i, 4) && d[i] == p;
 }
 bool UE2_IsLive(void* obj) { return obj && LooksLikeUObject(obj); }
+
+static void* FindPlainTexture(bool& isHD)
+{
+    isHD = false;
+    if (!g_objTable || !g_objTable->data || !pGetName) return nullptr;
+    void* hdTex = nullptr;
+    void* stockTex = nullptr;
+    void** d = g_objTable->data;
+    const int cnt = g_objTable->num & 0x1FFFFFFF;
+    for (int i = 0; i < cnt; ++i) {
+        void* o = d[i];
+        if (!o || !LooksLikeUObject(o)) continue;
+        const char* nm = pGetName((UObjectPtr)o, nullptr);
+        if (!nm) continue;
+        const bool matchHD = strcmp(nm, "LargeVisorIcons_HD") == 0;
+        const bool matchStock = !matchHD && strcmp(nm, "LargeVisorIcons") == 0;
+        if (!matchHD && !matchStock) continue;
+        void* cls = *(void**)((uint8_t*)o + 0x24);
+        const char* cn = (cls && LooksLikeUObject(cls)) ? pGetName((UObjectPtr)cls, nullptr) : nullptr;
+        if (!cn || strcmp(cn, "Texture") != 0) continue;   // skip TexReticleScaler wrappers
+        if (matchHD) { hdTex = o; break; }
+        if (matchStock && !stockTex) stockTex = o;
+    }
+    if (hdTex) { isHD = true; return hdTex; }
+    return stockTex;
+}
 // A class's default object (UE2_DefaultObject): not in the table - it lives in its (live) class's Defaults bytes.
 static bool LooksLikeDefaults(void* p)
 {
