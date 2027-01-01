@@ -186,6 +186,10 @@ static void Holster_GameTick();                     // inventory, fast weapon sw
 static void Holster_Reset();                        // new level
 static bool Holster_HandBusy(int hand);             // reaching into a holster / just grabbed or let go: not a punch
 static bool Sign_HandBusy();                        // the free hand is making a squad hand signal (Y held): not a punch
+static bool Revive_On();                            // hip-holstered bacta revive tool available
+static bool Revive_Holding();                       // gun hand is manually holding the bacta revive tool
+static bool BlHandle_Busy();                        // free hand is gripping the DC-17m blaster charging handle
+static bool BlHandle_WantGrab();                    // free hand is near the locked-forward charging handle (takes priority over barrel/brace)
 static int  CurSlot();
 static bool HolsterPose(int s, void* weapon, int hand, struct V3& P, struct V3& F, struct V3& R, struct V3& U);
 static void AnchorPose(WeaponCfg* w, float k, struct V3 Pt, struct V3 Ft, struct V3 Rt, struct V3 Ut, FVector& loc, FRotator& rot);
@@ -200,6 +204,7 @@ static float g_aimDist = 2000.0f;                    // world units down the bar
 // physical attachments (after the holsters, at the end of this file)
 static void Module_Input(float dt);                 // take / attach / pull off the DC-17m's modules - once per frame
 static void Module_GameTick();                      // gets the game to switch mode once a module locks on / comes off
+static void Module_ClearBareAndHeld();
 static void Module_Reset();                         // new level
 static bool Module_Busy();                          // the free hand has a module (or its squeeze went to one)
 static bool Module_InHand();                        // ...holds one off the gun (no brace)
@@ -207,6 +212,7 @@ static bool Module_Pulling();                       // ...is pulling the one on 
 static bool Module_Gripping();                      // ...has hold of the blaster barrel on the gun (pulled away, it comes off)
 static bool Module_BlocksFire();                    // a module is half on / coming off / the game is switching mode / the core is bare
 static bool BareInHand();                           // the DC-17m you have out is the bare core (its blaster barrel off)
+static bool BareCoreDrawn();                        // the DC-17m drawn right now is the bare core (blaster barrel off)
 static bool Module_BareRifle(int group);            // the DC-17m in that mode is the bare core (holstered: drawn without its barrel)
 static bool Module_KeptModel(int group, void** sm, void** def);   // ...it's kept in a module's mode with nothing on its core
 static bool KeptInHand();                           // the DC-17m you have out is that: drawn as the bare core (its blaster empty)
@@ -585,7 +591,8 @@ static void UpdateTwoHand()
 {
     const float rk = TwoHandReachK(), rkOut = rk > 1.0f ? rk : 1.0f;
     Hand& rh = g_hand[1]; Hand& lh = g_hand[0];
-    if (!g_cfg.twoHanded || !rh.aim.valid || !lh.grip.valid || DualMode() || !Holster_GunOut() || Turret_Active()) { g_twoHanded = false; return; }
+    if (!g_cfg.twoHanded || !rh.aim.valid || !lh.grip.valid || DualMode() || !Holster_GunOut() || Turret_Active() || Revive_Holding()) { g_twoHanded = false; return; }
+    if (BlHandle_Busy() || BlHandle_WantGrab()) { g_twoHanded = false; return; }   // gripping / reaching for the DC-17m charging handle
     if (Sg_BlocksBrace() || Cc_BlocksBrace()) { g_twoHanded = false; return; }   // the shotgun rolled over for shells (its handle
                                                                                   // is up there), the concussion rifle broken open
     if ((Module_Busy() && !Module_Pulling()) || Grenade_Busy(0) || Scav_HandBusy(0)) { g_twoHanded = false; return; }   // that
@@ -1578,6 +1585,8 @@ static void UpdateMelee()
         if (Holster_HandBusy(i)) { armed[i] = false; continue; }                       // reaching for a gun on your body
         if (Scav_HandBusy(i)) { armed[i] = false; continue; }                          // holding a droid (throwing it isn't a punch)
         if (i == 0 && Sign_HandBusy()) { armed[i] = false; continue; }                 // signing a squad order isn't a punch
+        if (i == 0 && BlHandle_Busy()) { armed[i] = false; continue; }                 // racking the DC-17m charging handle isn't a punch
+        if (i == 1 && Revive_Holding()) { armed[i] = false; continue; }                // holding the revive tool isn't a punch
         if (!armed[i] || now - lastStrike < 0.5) continue;
         float thr = g_cfg.meleeSpeed * (gunHand ? 1.35f : 1.0f);
         if (sp < thr) continue;
@@ -1738,7 +1747,7 @@ void Motion_LaserTick(int hand, unsigned short us) { if (hand == 0 || hand == 1)
 // module, the gun braced, the second pistol) Y still double-taps and pauses, but doesn't sign.
 // Every sign - or what it lacked - goes into rcvr.log as "Hand signal: ...": the Sign* settings tune it.
 static bool  HeadPose(Pose& H);                        // (with the holsters, further down)
-enum { SG_IDLE = 0, SG_SIGN, SG_HELD };              // Y up / held and signing / held for something else
+enum { SG_IDLE = 0, SG_SIGN, SG_HELD, SG_POINT };     // Y up / held and signing / held for something else / pointing
 static const int kSignMax = 720;                      // (4 s at 180 frames a second)
 static SignSample g_sgS[kSignMax];                    // the hand while Y is held (handsign.h)
 static int    g_sgN = 0, g_sgState = SG_IDLE;
@@ -1748,7 +1757,14 @@ static V3     g_sgF = { 1, 0, 0 }, g_sgR = { 0, 1, 0 };   // your facing (level)
 static float  g_sgPath = 0.0f;                        // how far the hand has gone since Y went down (metres)...
 static float  g_sgOff = 0.0f;                         // ...and the furthest it has been from where it was then
 static bool   g_sgMaskGrip = false, g_sgMaskTrig = false, g_sgMaskB = false;
-static Edge   g_sgB;                                  // B as pressed (eB itself is blanked while it's kept away)
+static Edge   g_sgB, g_sgGrip;                        // raw B and free-hand grip (before masking)
+static bool     g_sgPointLocked = false;
+static double   g_sgPointLastLockAt = -10.0;
+static double   g_sgPointLastTickBuzz = -10.0;
+static FRotator g_sgPointLastRot = {};
+static uint8_t  g_sgPointLastTT = 0;
+static double   g_sgPointHoldRotUntil = -10.0;
+static bool     g_sgStopUsePending = false;
 static int    g_sgOrder = -1;                         // this frame: an order to give (0..3 = the game's F1..F4)...
 static bool   g_sgPause = false;                      // ...or the pause menu
 static const char* const kSignOrder[4] = { "Search & Destroy", "Form Up", "Secure Position", "Recall" };
@@ -1756,7 +1772,8 @@ static const char* const kSignOrder[4] = { "Search & Destroy", "Form Up", "Secur
 static int    g_sgId = 0;                             // signs made this run (rcvr_signs.csv, rcvr.log "Hand signal #n")
 const char* RCVR_Dir();                               // (main.cpp: the game's System folder)
 
-static bool Sign_HandBusy() { return g_sgState == SG_SIGN || NowSec() < g_sgBusyUntil; }
+static bool Sign_HandBusy() { return g_sgState == SG_SIGN || g_sgState == SG_POINT || NowSec() < g_sgBusyUntil; }
+static bool Sign_PointActive() { return g_sgState == SG_POINT; }
 // Each sign's hand path, for tuning (SignDump): rcvr_signs.csv next to rcvr.log, a new file each run. One line a frame:
 // the sign's number, what it came to (0 / 1 / 3 = F1 / F2 / F4, -1 none), then the sample (handsign.h).
 static void SignDump(int id, int result)
@@ -1819,7 +1836,7 @@ static bool SignHandFree()
 {
     return g_hand[0].grip.valid && !g_twoHanded && !g_lHold && !DualActive() && !Reload_HandBusy() && !Reload_HoldsCell() &&
            !Module_Busy() && !Grenade_Busy(0) && !Scav_HandBusy(0) && !Turret_Holding(0) && !Holster_HandBusy(0) &&
-           !Sg_PumpHeld() && !Reload_GunOpen();
+           !Sg_PumpHeld() && !Reload_GunOpen() && !BlHandle_Busy();
 }
 static void SignRecord()
 {
@@ -1843,42 +1860,113 @@ static void SignRecord()
 // Once per frame, as soon as the buttons are read (before anything that uses the free hand's grip or trigger, or B):
 // Y's presses and releases, the sign being made - and the buttons kept away from everything else meanwhile.
 // The order (or the pause) it comes to is given further down, with the game's other buttons.
+static bool Sign_FirePointCommand(double now)
+{
+    void* pc = g_lastPC;
+    if (!pc || !UE2_IsLive(pc) || g_offTargetType < 0) return false;
+    uint8_t tt = *((uint8_t*)pc + g_offTargetType);
+    // Allow brief release-jitter grace if hand moved off the marker right as Y/Grip lifted
+    if (tt != 4 && tt != 5 && (now - g_sgPointLastLockAt <= 0.25) && (g_sgPointLastTT == 4 || g_sgPointLastTT == 5)) {
+        int offLoc, offRot;
+        if (UE2_ActorOffsets(offLoc, offRot)) {
+            FRotator* r = (FRotator*)((uint8_t*)pc + offRot);
+            FRotator saved = *r;
+            *r = g_sgPointLastRot;
+            struct { uint8_t ret; uint8_t pad[63]; } sp = {};
+            UE2_CallFunction(pc, "SelectTargetType", &sp);
+            tt = *((uint8_t*)pc + g_offTargetType);
+            if (tt != 4 && tt != 5) *r = saved;
+        }
+    }
+    if (tt == 4 || tt == 5) {
+        static int plogs = 0;
+        if (OrdersKeepGun() && CallKeepingGun("Use")) {
+            g_sgStopUsePending = true;
+            Buzz(0, 3000, 0.07);
+            if (plogs++ < 400) Log("Hand signal (point): %s (TargetType=%u) - the gun stays",
+                                   tt == 4 ? "command initiated on marker" : "squadmate called off marker", tt);
+        } else {
+            g_sgPointHoldRotUntil = now + 0.15;
+            TapKey(g_cfg.keyUse);
+            Buzz(0, 3000, 0.07);
+            if (plogs++ < 400) Log("Hand signal (point): %s (TargetType=%u) - by Use key",
+                                   tt == 4 ? "command initiated on marker" : "squadmate called off marker", tt);
+        }
+        return true;
+    }
+    return false;
+}
 static void Sign_Input()
 {
     g_sgOrder = -1; g_sgPause = false;
+    if (g_sgStopUsePending) {
+        g_sgStopUsePending = false;
+        if (g_lastPC && UE2_IsLive(g_lastPC)) {
+            uint8_t parms[16] = {};
+            UE2_CallFunction(g_lastPC, "StopUse", parms);
+        }
+    }
     g_sgB.set(eB.down);                                   // (eB.down is the button itself, even while it's blanked)
+    g_sgGrip.set(eLGrip.down);                            // (raw free-hand grip before masking)
     auto keep = [](Edge& e, bool& m) { if (m) { if (e.down) e = Edge(); else m = false; } };   // until let go
     if (!g_cfg.handSignals || g_calib || Menu_IsOpen() || VR_InScreenMode() || !g_hand[0].connected) {
-        if (g_sgState == SG_SIGN) g_sgBusyUntil = NowSec() + 0.4;
+        if (g_sgState == SG_SIGN || g_sgState == SG_POINT) g_sgBusyUntil = NowSec() + 0.4;
         g_sgState = SG_IDLE; g_sgN = 0;
+        g_sgPointLocked = false; g_sgPointLastLockAt = -10.0; g_sgPointHoldRotUntil = -10.0;
         keep(eLGrip, g_sgMaskGrip); keep(eLTrig, g_sgMaskTrig); keep(eB, g_sgMaskB);
         return;
     }
     static int logs = 0;
     const double now = NowSec();
+    bool skipReleaseSign = false;
     if ((eY.down && g_sgB.pressed) || (g_sgB.down && eY.pressed)) {   // Y + B: the pause menu
         g_sgPause = true; g_sgUsed = true; g_sgMaskB = true;
-        if (g_sgState == SG_SIGN) g_sgBusyUntil = now + 0.4;
+        if (g_sgState == SG_SIGN || g_sgState == SG_POINT) g_sgBusyUntil = now + 0.4;
+        g_sgPointLocked = false; g_sgPointLastLockAt = -10.0;
         g_sgState = eY.down ? SG_HELD : SG_IDLE; g_sgN = 0;
         if (logs++ < 400) Log("Hand signal: Y + B - pause menu");
     } else if (eY.pressed) {
         g_sgUsed = false; g_sgT0 = now; g_sgN = 0; g_sgPath = 0.0f; g_sgOff = 0.0f;
-        if (now - g_sgTapUp < g_cfg.signDoubleTapSec) {   // the second tap: Secure Position, where the gun points now
+        if (!g_sgGrip.down && now - g_sgTapUp < g_cfg.signDoubleTapSec) {   // the second tap: Secure Position, where the gun points now
             g_sgOrder = 2; g_sgUsed = true; g_sgTapUp = -10.0; g_sgState = SG_HELD;
             Buzz(0, 3000, 0.06);
             if (logs++ < 400) Log("Hand signal: Secure Position (Y tapped twice)");
         } else if (SignHandFree()) {
-            Pose H; V3 f = v3(1, 0, 0);
-            if (HeadPose(H)) { f = v3(H.F.x, H.F.y, 0.0f); if (len(f) < 0.3f) f = v3(H.U.x, H.U.y, 0.0f); }
-            g_sgF = norm(f); g_sgR = v3(-g_sgF.y, g_sgF.x, 0.0f);
-            g_sgState = SG_SIGN;
-            g_sgMaskGrip = g_sgMaskTrig = true;           // that hand's grip and trigger: nothing else's while it signs
+            if (g_sgGrip.down) {
+                g_sgState = SG_POINT; g_sgUsed = true; g_sgN = 0;
+                g_sgMaskGrip = g_sgMaskTrig = g_sgMaskB = true;
+                g_sgPointLocked = false; g_sgPointLastLockAt = -10.0;
+                Buzz(0, 1200, 0.025);
+                if (logs++ < 400) Log("Hand signal: pointing for squad command (Y + grip)");
+            } else {
+                Pose H; V3 f = v3(1, 0, 0);
+                if (HeadPose(H)) { f = v3(H.F.x, H.F.y, 0.0f); if (len(f) < 0.3f) f = v3(H.U.x, H.U.y, 0.0f); }
+                g_sgF = norm(f); g_sgR = v3(-g_sgF.y, g_sgF.x, 0.0f);
+                g_sgState = SG_SIGN;
+                g_sgMaskGrip = g_sgMaskTrig = true;           // that hand's grip and trigger: nothing else's while it signs
+            }
         } else {
             g_sgState = SG_HELD;
             if (logs++ < 400) Log("Hand signal: Y held with that hand busy (holding something / bracing) - no sign");
         }
+    } else if (eY.down && (g_sgState == SG_SIGN || g_sgState == SG_HELD) && g_sgGrip.pressed && SignHandFree()) {
+        g_sgState = SG_POINT; g_sgUsed = true; g_sgN = 0; g_sgT0 = now;
+        g_sgMaskGrip = g_sgMaskTrig = g_sgMaskB = true;
+        g_sgPointLocked = false; g_sgPointLastLockAt = -10.0;
+        Buzz(0, 1200, 0.025);
+        if (logs++ < 400) Log("Hand signal: pointing for squad command (Y + grip)");
     }
     if (eY.down) g_sgMaskB = true;                        // B with Y held is only ever the pause
+    if (g_sgState == SG_POINT && (!eY.down || !g_sgGrip.down)) {
+        const bool fired = Sign_FirePointCommand(now);
+        if (!fired && (now - g_sgT0) > 0.25) Buzz(0, 900, 0.02);
+        g_sgPointLocked = false;
+        g_sgBusyUntil = now + 0.35;
+        g_sgUsed = true;
+        g_sgN = 0;
+        g_sgState = eY.down ? SG_HELD : SG_IDLE;
+        skipReleaseSign = true;
+    }
     if (g_sgState == SG_SIGN && eY.down) {
         SignRecord();
         if (g_sgN > 0 && g_sgS[g_sgN - 1].t > 4.0f) {     // held on and on: not a sign
@@ -1886,7 +1974,7 @@ static void Sign_Input()
             if (logs++ < 400) Log("Hand signal: Y held over 4 s - no sign");
         }
     }
-    if (eY.released) {
+    if (eY.released && !skipReleaseSign) {
         const double held = now - g_sgT0;
         if (!g_sgUsed && held < 0.3 && g_sgOff < 0.05f) {
             g_sgTapUp = now;                              // a tap - the first of two?
@@ -1910,6 +1998,9 @@ static void Sign_Input()
     }
     keep(eLGrip, g_sgMaskGrip); keep(eLTrig, g_sgMaskTrig); keep(eB, g_sgMaskB);
 }
+
+static bool g_reviveUsing = false;   // manual revive tool: right trigger currently holding Use on a downed squadmate
+static bool BlHandle_LockedLoaded(); // DC-17m blaster has a live cell seated but charging handle is locked forward
 
 void Motion_PumpInput(void* engine, void* viewport)
 {
@@ -2167,9 +2258,9 @@ void Motion_PumpInput(void* engine, void* viewport)
         g_swallowBtns = false;
     }
     // ---- gameplay buttons (game default keys, see README)
-    bool canFire = Reload_CanFire() && !Module_BlocksFire() && !Scav_HandBusy(1);   // physical reload: no cell / empty cell
+    bool canFire = Reload_CanFire() && !Module_BlocksFire() && !Scav_HandBusy(1) && !Revive_Holding();   // physical reload: no cell / empty cell
                                                              // = no shot (nor while a module is half on or coming off, nor
-                                                             // with a droid in the gun hand)
+                                                             // with a droid or revive tool in the gun hand)
     bool gunOut = Holster_GunOut();                          // holsters: an empty hand can't fire
     HoldKey(g_cfg.keyFire,     (eRTrig.down || Turret_LeftFires()) && canFire && gunOut);   // right trigger: fire (on a
                                                              // turret, the left one too while that hand holds its gun)
@@ -2182,6 +2273,8 @@ void Motion_PumpInput(void* engine, void* viewport)
         if (KeptInHand() && bl++ < 6) Log("Attachments: trigger on the bare DC-17 core - its blaster is empty: put a module on it to fire");
         static int sgl = 0;
         if (Sg_NeedsPump() && sgl++ < 4) Log("Physical reload: the shotgun needs pumping - pull its handle back and push it forward");
+        static int bhl = 0;
+        if (BlHandle_LockedLoaded() && bhl++ < 8) Log("Physical reload: DC-17m charging handle is locked forward - pull it back with your free hand's grip to chamber");
     }
     // right grip: melee / alt-fire (and physical melee). With holsters the grip holds the gun instead.
     HoldKey(g_cfg.keyAltFire,  (eRGrip.down && !g_cfg.holsters) || GetTickCount() < g_meleeTapUntil);
@@ -2191,6 +2284,30 @@ void Motion_PumpInput(void* engine, void* viewport)
     HoldKey(g_cfg.keyGrenade,  eLTrig.down && !dual && Grenade_ButtonOK() && !Scav_Holding(0) && !Turret_Holding(0) && !Turret_FPView());   // left trigger: throw grenade (dual pistols: fire
                                                              // the left one; physical grenades: arms the one in that hand)
     DualUpdate(dt);
+    // Manual hip-holstered revive tool: while held in gun hand, right trigger revives a downed squadmate (TargetType == 3)
+    {
+        static DWORD nextHealBuzz = 0;
+        static int rLogs = 0;
+        if (Revive_Holding()) {
+            const uint8_t tt = (g_offTargetType >= 0 && g_lastPC && UE2_IsLive(g_lastPC)) ? *((uint8_t*)g_lastPC + g_offTargetType) : 0;
+            const bool inUsing = g_ctrlState[0] && strstr(g_ctrlState, "Using") != nullptr;
+            const bool canRevive = (tt == 3) || (g_reviveUsing && inUsing);
+            const bool wasUsing = g_reviveUsing;
+            g_reviveUsing = eRTrig.down && (canRevive || (g_reviveUsing && tt == 3));
+            if (g_reviveUsing && !wasUsing && rLogs++ < 20)
+                Log("Revive tool: reviving squadmate (right trigger)");
+            if (eRTrig.pressed && !canRevive) {
+                Buzz(1, 500, 0.015);
+                if (rLogs++ < 20) Log("Revive tool: point at a downed squadmate and hold right trigger to revive (TargetType=%u)", tt);
+            }
+            if (g_reviveUsing && g_cfg.haptics && (inUsing || tt == 3) && GetTickCount() >= nextHealBuzz) {
+                Buzz(1, 1200, 0.025);
+                nextHealBuzz = GetTickCount() + 90;
+            }
+        } else {
+            g_reviveUsing = false;
+        }
+    }
     // X: use / interact. On a squad marker - sending a squadmate to a position, or calling him off it (TargetType
     // TGT_Marker 4 / TGT_MarkerCancel 5) - with OrderKeepsGun the game's Use is called directly instead of its key, as
     // the orders are: CTPlayer.Use gives the marker's order (ExecuteMarker), and its hand-signal animation, which would
@@ -2213,7 +2330,7 @@ void Motion_PumpInput(void* engine, void* viewport)
             if (g_lastPC && UE2_IsLive(g_lastPC)) UE2_CallFunction(g_lastPC, "StopUse", parms);
             xDirect = false;
         }
-        HoldKey(g_cfg.keyUse, eX.down && !xDirect);
+        HoldKey(g_cfg.keyUse, (eX.down && !xDirect) || g_reviveUsing);
     }
     if (eX.pressed) g_useTapMs = GetTickCount() | 1;         // (v161: the log says what a press on a pickup came to - PickupWatch)
     if (g_cfg.handSignals ? g_sgPause : eY.pressed) TapKey(g_cfg.keyMenu);   // Y: pause menu (hand signals on: Y + B)
@@ -2389,11 +2506,58 @@ static float AimDepth(void* pc, V3 muzzle, V3 Fw)
     return t;
 }
 
+// Pointing ray along the free hand's index finger (matching GetHandsNow hand trims).
+static bool Sign_PointRay(V3& originW, V3& dirW)
+{
+    const Hand& h = g_hand[0];
+    if (!g_haveEye || !h.grip.valid || !h.aim.valid) return false;
+    V3 F = ToWorldDir(h.aim.F), R = ToWorldDir(h.aim.R), U = ToWorldDir(h.aim.U);
+    const bool left = !g_cfg.leftHanded;
+    const float sgn = left ? -1.0f : 1.0f;
+    if (g_cfg.handPitch) { F = RotAxis(F, R, g_cfg.handPitch * kDeg); U = RotAxis(U, R, g_cfg.handPitch * kDeg); }
+    if (g_cfg.handYaw)   { F = RotAxis(F, U, sgn * g_cfg.handYaw * kDeg); R = RotAxis(R, U, sgn * g_cfg.handYaw * kDeg); }
+    if (g_cfg.handRoll)  { R = RotAxis(R, F, sgn * g_cfg.handRoll * kDeg); U = RotAxis(U, F, sgn * g_cfg.handRoll * kDeg); }
+    dirW = norm(F);
+    originW = add(ToWorldPos(h.grip.pos), mul(dirW, 0.10f * g_cfg.worldScale));
+    return true;
+}
+
+static bool Sign_PointAim(FRotator& outRot, V3* outHit)
+{
+    V3 originW, dirW;
+    if (!Sign_PointRay(originW, dirW)) return false;
+    const float reach = 4000.0f;
+    const FVector s0 = { originW.x, originW.y, originW.z };
+    const FVector s1 = { originW.x + dirW.x * reach, originW.y + dirW.y * reach, originW.z + dirW.z * reach };
+    FVector wh;
+    float t = 2000.0f;
+    if (UE2_TraceLine(g_viewActor, s0, s1, &wh)) {
+        const float tw = dot(sub(v3(wh.X, wh.Y, wh.Z), originW), dirW);
+        if (tw == tw && tw > 40.0f) t = tw;
+        else if (tw == tw && tw <= 40.0f) t = 40.0f;
+    }
+    V3 hit = add(originW, mul(dirW, t));
+    if (outHit) *outHit = hit;
+    V3 eye = v3(g_bodyEye.X, g_bodyEye.Y, g_bodyEye.Z);
+    V3 d = norm(sub(hit, eye));
+    outRot.Yaw   = Norm16(ToRot(atan2f(d.y, d.x)));
+    outRot.Pitch = Norm16(ToRot(atan2f(d.z, sqrtf(d.x * d.x + d.y * d.y))));
+    outRot.Roll  = 0;
+    return true;
+}
+
 // The aim for this tick. Preferred: shots start at the gun muzzle (we rewrite the weapon's
 // FPFireOffset, which the game adds to the eye position) and fly straight down the barrel.
 // Fallback: shots from the eye, aimed to cross the barrel line AimConvergence units away.
 static bool AimRotation(FRotator& out)
 {
+    if (Sign_PointActive() && !eRTrig.down) {
+        FRotator pr;
+        if (Sign_PointAim(pr, nullptr)) { out = pr; return true; }
+    } else if (NowSec() < g_sgPointHoldRotUntil && !eRTrig.down) {
+        out = g_sgPointLastRot;
+        return true;
+    }
     V3 F, R, U;
     if (!g_haveEye || !GunAxes(F, R, U)) return false;
     V3 Fw = ToWorldDir(F);
@@ -2847,6 +3011,18 @@ void Motion_NoteHelmet(void* helmet)
 bool Motion_HideMaterial(void* mat)
 {
     if (!mat || !Motion_Active() || VR_InScreenMode()) return false;
+    if (g_cfg.fixVisorIcons) {
+        // Never treat visor squad-command / marker icon sheets as a weapon crosshair
+        static void* safeMat[32]; static bool safeHit[32];
+        size_t s = ((uintptr_t)mat >> 4) & 31;
+        if (safeMat[s] != mat) {
+            safeMat[s] = mat; safeHit[s] = false;
+            const char* nm = UE2_ObjName(mat);
+            if (nm && (strstr(nm, "VisorIcons") || strstr(nm, "MarkerArrows") || strstr(nm, "HUD_Use")))
+                safeHit[s] = true;
+        }
+        if (safeHit[s]) return false;
+    }
     if (!IsHiddenTex(mat)) {
         // Wrapper materials (FinalBlend, Shader, TexRotator...) hold the crosshair texture inside:
         // look for a pointer to it in the first bytes of the material (cached per material).
@@ -2913,10 +3089,33 @@ static uint8_t LeftTargetType(void* pc)
     return cached = parms.ret;
 }
 
-// The left pistol's crosshair: the game's own trace, briefly along the left barrel.
+// The left pistol's crosshair (or the free-hand point-to-command dot while Y + grip is held).
 static void UpdateLeftCrosshair(void* pc, int offRot)
 {
     FVector none = { 0, 0, 0 };
+    if (Sign_PointActive() && g_haveEye && !g_scriptedNow) {
+        FRotator pr; V3 hit;
+        if (Sign_PointAim(pr, &hit)) {
+            const uint8_t tt = (g_offTargetType >= 0 && pc && UE2_IsLive(pc)) ? *((uint8_t*)pc + g_offTargetType) : 0;
+            const bool locked = (tt == 4 || tt == 5);
+            const double now = NowSec();
+            if (locked) {
+                g_sgPointLastLockAt = now;
+                g_sgPointLastRot = pr;
+                g_sgPointLastTT = tt;
+                if (!g_sgPointLocked && now - g_sgPointLastTickBuzz >= 0.20) {
+                    g_sgPointLastTickBuzz = now;
+                    Buzz(0, 1500, 0.025);
+                }
+            }
+            g_sgPointLocked = locked;
+            FVector pos = { hit.x, hit.y, hit.z };
+            VR_SetReticle2(true, pos, locked ? 0xF030F0FF : 0xB8D8F0FF);
+        } else {
+            VR_SetReticle2(false, none, 0);
+        }
+        return;
+    }
     V3 F, R, U;                                             // (down the left pistol's barrel, as it's turned in your hand)
     if (!g_cfg.crosshair || !g_haveEye || !DualActive() || g_scriptedNow || !LeftAimAxes(F, R, U)) { VR_SetReticle2(false, none, 0); return; }
     V3 Fw = ToWorldDir(F);
@@ -3256,6 +3455,14 @@ static void BBoxFromMesh(void* sm, WeaponCfg* w)
             return;
         }
         w->socket = false;
+        if (strstr(w->name, "BactaHealer")) {
+            // BactaHealer emitter paddles point +X, grip is vertical along +Z (bbox z taller than x, so skip auto-axes).
+            w->mf = 0; w->mu = 4; w->autoAxes = false;
+            for (int k = 0; k < 3; ++k) { w->bmin[k] = b[k]; w->bmax[k] = b[3 + k]; }
+            w->haveBox = true; w->sm = sm;
+            Log("3P weapon '%s': revive tool oriented +X forward, +Z up", w->name);
+            return;
+        }
         // barrel = longest axis, top = the longer of the other two
         int a = 0; for (int k = 1; k < 3; ++k) if (ext[k] > ext[a]) a = k;
         int u = -1; for (int k = 0; k < 3; ++k) if (k != a && (u < 0 || ext[k] > ext[u])) u = k;
@@ -4920,9 +5127,11 @@ static void GetHandsNow(HandFrame out[2], bool force)
         float tGrip  = grip;
         float tThumb = thumbTouch ? 0.75f : 0.15f;
 
-        if ((i == 1 && haveGun) || (i == 0 && haveGunL)) {   // gun hand: wrapped round the handle, finger on the trigger
+        if ((i == 1 && (haveGun || Revive_Holding())) || (i == 0 && haveGunL)) {   // gun hand: wrapped round the handle, finger on the trigger
             tGrip = 0.9f; tThumb = 0.8f; tIndex = 0.35f + 0.6f * trig;
         }
+        if (i == 0 && BlHandle_Busy()) { tGrip = 0.85f; tIndex = 0.78f; tThumb = 0.75f; }   // racking DC-17m charging handle
+        if (i == 0 && Sign_PointActive()) { tGrip = 1.0f; tIndex = 0.0f; tThumb = 0.65f; }  // pointing at a squad command marker
         if (onTurret) { tGrip = 0.92f; tThumb = 0.8f; tIndex = 0.3f + 0.65f * trig; }   // round the turret's handle
         if (i == 0 && Reload_HoldsCell()) {
             if (Reload_HoldsRound()) { tGrip = 0.45f; tIndex = 0.52f; tThumb = 0.8f; }       // a round pinched at the fingertips
@@ -5499,6 +5708,8 @@ static const char* ItemName(int kind)
 }
 
 struct CellRec { void* weapon; int kind; bool init, in; int rounds, clip, lastWritten; double seatT, usedT; char name[64];
+                 // DC-17m blaster: left-side charging handle locked forward when empty (BlasterChargingHandle)
+                 bool boltLocked; float boltPos;
                  // the SMG: its latch (degrees up, 0 shut) and where it's swinging to, the clip about to pop, the steam
                  float latch, latchFrom, latchTo, latchDur, pushOff; double latchT0, popAt, steamAt; bool latchPush, shutSound;
                  // the shotgun: its barrel assembly rolled over (degrees, 0 shut) and where it's rolling to; its pump slide
@@ -5912,6 +6123,8 @@ static bool Reload_CanFire()
         return c->in && c->rounds > 0 && c->roll < 0.5f && c->rollDur <= 0.0f;
     if (IsBcShell(c->kind) || IsRlDrum(c->kind))                       // the bowcaster: its bar in (not on its way out); the
         return c->in && c->rounds > 0 && c->popAt <= 0.0;              // rocket launcher: its drum
+    if (c->kind == 0 && g_cfg.blasterChargingHandle && RCVR_BlHandleCutOK() && !BareCoreDrawn() && c->boltLocked)
+        return false;                                                  // DC-17m blaster: charging handle locked forward
     return c->in && c->rounds > 0;
 }
 static bool Reload_HoldsCell() { return g_hcState != HC_NONE; }
@@ -5965,6 +6178,9 @@ static void Reload_GameTick()
         if (c->rounds > c->clip) c->rounds = c->clip;          // a save made while RCVR kept the count one ahead
         if (IsRound(c->kind) && c->rounds <= 0) c->in = false; // a fired round leaves the tube empty
         if (IsSgShell(c->kind)) c->chambered = c->rounds > 0;  // the shotgun: one in its chamber, ready
+        if (c->kind == 0 && c->rounds <= 0 && g_cfg.blasterChargingHandle && RCVR_BlHandleCutOK()) {
+            c->boltLocked = true; c->boltPos = 8.0f;
+        }
         Log("Physical reload: '%s' has %d shots loaded, %d in all", g_weaponName, c->rounds, total);
     }
     bool rlLock = IsRlDrum(c->kind) && RlSecondLock(c->weapon);   // (the rocket launcher's second lock-on)
@@ -6003,12 +6219,22 @@ static void Reload_GameTick()
                     if (logs++ < 8) Log("Physical reload: concussion cell spent - B breaks the gun open, new cells are on your chest");
                 } else if (IsRlDrum(c->kind)) {
                     if (logs++ < 8) Log("Physical reload: rocket drum empty - B lets it go, a full one is on your chest");
-                } else if (logs++ < 8) Log("Physical reload: %s empty - B ejects it, a new one is on your chest", ItemName(c->kind));
+                } else {
+                    if (c->kind == 0 && g_cfg.blasterChargingHandle && RCVR_BlHandleCutOK()) {
+                        c->boltLocked = true;
+                        c->boltPos = 8.0f;
+                        Snd(g_cfg.sndAttachRelease);
+                        Log("Physical reload: DC-17m blaster empty - charging handle locked forward (insert fresh cell and pull handle back with grip)");
+                    } else if (logs++ < 8) {
+                        Log("Physical reload: %s empty - B ejects it, a new one is on your chest", ItemName(c->kind));
+                    }
+                }
             }
         }
     } else if (cur > c->lastWritten) {
         // the game filled the clip itself (its own reload): that's the cell now
         c->in = true; c->rounds = cur;
+        c->boltLocked = false; c->boltPos = 0.0f;
         if (IsSgShell(c->kind)) c->chambered = cur > 0;
         if (cur > c->clip && (c->kind == 0 ? g_cfg.cellBlaster : c->kind == 1 ? g_cfg.cellSniper : 0) <= 0) c->clip = cur;
         static int logs = 0; if (logs++ < 5) Log("Physical reload: the game reloaded '%s' itself (%d shots)", g_weaponName, cur);
@@ -6397,7 +6623,9 @@ static void Seat(CellRec* c)
     static int logs = 0;
     if (logs++ < 8) Log("Physical reload: %s seated - %d shots%s", ItemName(c->kind), c->rounds,
                         IsSmgClip(c->kind) && c->latch > 1.0f ? " (shut the latch over it and it fires)" :
-                        IsCcCell(c->kind) && c->roll > 1.0f ? " (swing the gun shut and it fires)" : "");
+                        IsCcCell(c->kind) && c->roll > 1.0f ? " (swing the gun shut and it fires)" :
+                        (c->kind == 0 && c->boltLocked && g_cfg.blasterChargingHandle && RCVR_BlHandleCutOK())
+                            ? " (pull charging handle back with grip to complete reload)" : "");
 }
 
 // ---- the Trandoshan SMG: the latch and the clip
@@ -7593,6 +7821,118 @@ static bool Reload_AmmoFirst(V3 p)
     if (!InPouch(p)) return false;
     return !BraceSqueezeAt(p) || (sg && Sg_BlocksBrace()) || (cc && Cc_BlocksBrace());   // (as Reload_Input takes it)
 }
+// ---- DC-17m blaster left-side charging handle active reload (BlasterChargingHandle)
+// When the DC-17m blaster magazine runs dry, the 36-tri left-side charging handle (RCR weapons.usx sec 2,
+// box x=[16.60..17.82], y=[-5.29..-3.26], z=[9.79..12.59]) locks forward +8.0 model units along +X (track slot x=16.21..26.41).
+// After seating a fresh cell, grip the charging handle with the free hand and pull it back to chamber and fire.
+static const float kBlBoltFwd    = 8.0f;
+static const float kBlBoltUnlock = 1.2f;
+static bool  g_blBoltGrab      = false;
+static float g_blBoltAnchor    = 0.0f;
+static bool  g_blBoltNear      = false;
+static bool  g_blBoltDryPlayed = false;
+
+static bool GunFrameT(V3& O, V3& X, V3& Y, V3& Z);   // (defined with physical attachments below)
+static bool BlHandle_On(const CellRec* c)
+{
+    return c && c->init && c->kind == 0 && g_cfg.physicalReload && g_cfg.blasterChargingHandle && RCVR_BlHandleCutOK() && !BareCoreDrawn();
+}
+static bool BlHandleDrawnApart(const CellRec* c)
+{
+    return BlHandle_On(c) && (c->boltLocked || c->boltPos > 0.05f) && Holster_GunOut();
+}
+static bool BlHandle_Busy() { return g_blBoltGrab; }
+static bool BlHandle_LockedLoaded()
+{
+    CellRec* c = CurCell();
+    return BlHandle_On(c) && c->boltLocked && c->in && c->rounds > 0;
+}
+static bool BlHandle_PosT(const CellRec* c, V3& gO, V3& gX, V3& gY, V3& gZ, float& kM, V3& hPos)
+{
+    if (!c || !GunFrameT(gO, gX, gY, gZ)) return false;
+    WeaponCfg* w = GetWeaponCfg(g_weaponName);
+    kM = (w->scale * g_gameDS) / g_cfg.worldScale;
+    if (!(kM > 0.0f)) return false;
+    const float* hb = g_art.part[PART_BLHANDLE].box;
+    const float cx = 0.5f * (hb[0] + hb[3]) + c->boltPos;
+    const float cy = 0.5f * (hb[1] + hb[4]);              // negative Y = left side of the DC-17m barrel
+    const float cz = 0.5f * (hb[2] + hb[5]);
+    hPos = add(gO, mul(add(add(mul(gX, cx), mul(gY, cy)), mul(gZ, cz)), kM));
+    return true;
+}
+static bool BlHandle_WantGrab()
+{
+    CellRec* c = CurCell();
+    if (!BlHandle_On(c) || !c->boltLocked || !Holster_GunOut() || Reload_HoldsCell() || Module_Busy() || Grenade_Busy(0)) return false;
+    Hand& fh = g_hand[0];
+    if (!fh.grip.valid) return false;
+    V3 gO, gX, gY, gZ, hPos; float kM = 0.0f;
+    if (!BlHandle_PosT(c, gO, gX, gY, gZ, kM, hPos)) return false;
+    return len(sub(fh.grip.pos, hPos)) < 0.095f;
+}
+static void BlHandle_Input(CellRec* c, float dt)
+{
+    if (!BlHandle_On(c) || !Holster_GunOut() || Reload_HoldsCell() || (Module_Busy() && !g_blBoltGrab) || Grenade_Busy(0)) {
+        g_blBoltGrab = false; g_blBoltNear = false; g_blBoltDryPlayed = false;
+        if (c && c->kind == 0) {
+            float tgt = (c->boltLocked && g_cfg.blasterChargingHandle && RCVR_BlHandleCutOK()) ? kBlBoltFwd : 0.0f;
+            float step = 60.0f * dt;
+            if (fabsf(tgt - c->boltPos) <= step) c->boltPos = tgt;
+            else c->boltPos += (tgt > c->boltPos ? step : -step);
+        }
+        return;
+    }
+    V3 gO, gX, gY, gZ, hPos; float kM = 0.0f;
+    Hand& fh = g_hand[0];
+    if (!fh.grip.valid || !BlHandle_PosT(c, gO, gX, gY, gZ, kM, hPos)) {
+        g_blBoltGrab = false; g_blBoltNear = false;
+        return;
+    }
+    const float dist = len(sub(fh.grip.pos, hPos));
+    const bool isNear = c->boltLocked && dist < 0.095f;
+    if (isNear && !g_blBoltNear && !g_blBoltGrab) Buzz(0, 800, 0.015);
+    g_blBoltNear = isNear;
+    if (!g_blBoltGrab && c->boltLocked && isNear && eLGrip.pressed) {
+        g_blBoltGrab = true; g_blBoltDryPlayed = false;
+        float hx = dot(sub(fh.grip.pos, gO), gX) / kM;
+        g_blBoltAnchor = hx - c->boltPos;
+        Buzz(0, 1800, 0.02);
+        static int gl = 0; if (gl++ < 12) Log("Physical reload: gripping DC-17m charging handle");
+    }
+    if (g_blBoltGrab) {
+        if (!eLGrip.down) {
+            g_blBoltGrab = false; g_blBoltDryPlayed = false;
+        } else {
+            float hx = dot(sub(fh.grip.pos, gO), gX) / kM;
+            float target = hx - g_blBoltAnchor;
+            if (target < 0.0f) target = 0.0f;
+            if (target > kBlBoltFwd) target = kBlBoltFwd;
+            if (fabsf(target - c->boltPos) > 1.5f) Buzz(0, 600, 0.008);
+            c->boltPos = target;
+            if (c->boltPos <= kBlBoltUnlock) {
+                if (c->in && c->rounds > 0) {
+                    c->boltLocked = false; c->boltPos = 0.0f; g_blBoltGrab = false; g_braceBlock = true; g_blBoltDryPlayed = false;
+                    Snd(g_cfg.sndAttachLock);
+                    Buzz(0, 3200, 0.045); Buzz(1, 2600, 0.035);
+                    static int ul = 0; if (ul++ < 12) Log("Physical reload: DC-17m charging handle pulled back - weapon chambered and ready to fire");
+                } else if (!g_blBoltDryPlayed) {
+                    g_blBoltDryPlayed = true;
+                    Snd(g_cfg.sndDry);
+                    Buzz(0, 1000, 0.02);
+                    static int dl = 0; if (dl++ < 8) Log("Physical reload: DC-17m charging handle racked with no live cell - insert a fresh cell first");
+                }
+            } else {
+                g_blBoltDryPlayed = false;
+            }
+            return;
+        }
+    }
+    float tgt = c->boltLocked ? kBlBoltFwd : 0.0f;
+    float step = 60.0f * dt;
+    if (fabsf(tgt - c->boltPos) <= step) c->boltPos = tgt;
+    else c->boltPos += (tgt > c->boltPos ? step : -step);
+}
+
 static void Reload_Input(float)
 {
     static double lastT = 0;
@@ -7604,7 +7944,9 @@ static void Reload_Input(float)
     float ws = g_cfg.worldScale;
     if (Menu_IsOpen() || VR_InScreenMode() || g_calib || !g_hand[1].connected) return;   // paused: hold on to everything
     CellRec* c = CurCell();
-    if (!c || !c->init) { DropHandCell(); g_sgHold = false; g_sgPumpM = 0.0f; g_sgPumpW = 0.0f; return; }   // (no shotgun pump in hand)
+    if (!c || !c->init) { DropHandCell(); g_sgHold = false; g_sgPumpM = 0.0f; g_sgPumpW = 0.0f; g_blBoltGrab = false; return; }   // (no shotgun pump / bolt in hand)
+    BlHandle_Input(c, dtp);
+    if (g_blBoltGrab) return;                                // free hand is racking the DC-17m charging handle
     {
         static bool preloaded = false; static void* forPC = nullptr;
         if (!preloaded || forPC != g_lastPC) { preloaded = true; forPC = g_lastPC; PreloadSounds(); }
@@ -7668,7 +8010,7 @@ static void Reload_Input(float)
     if (g_hcState == HC_NONE) {
         g_catchAlign = 0.0f;
         bool wants = !c->in || c->rounds < c->clip;          // a full cell in the gun: that squeeze is something else
-        if (eLGrip.pressed && wants && fh.grip.valid && !g_twoHanded && !Module_Busy() && !Grenade_Busy(0) && InPouch(fh.grip.pos) &&
+        if (eLGrip.pressed && wants && fh.grip.valid && !g_twoHanded && !Module_Busy() && !Grenade_Busy(0) && !BlHandle_Busy() && InPouch(fh.grip.pos) &&
             (!BraceSqueezeAt(fh.grip.pos) || (sg && Sg_BlocksBrace()) || (cc && Cc_BlocksBrace()))) {   // (the shotgun rolled open,
                                                                                                        //  the concussion rifle broken open:
                                                                                                        //  no brace to mistake it for)
@@ -7899,6 +8241,7 @@ int Motion_HideGunMag()
         f = t ? t->hide : 1;
     }
     if (BareCoreDrawn()) return f == 1 ? 7 : 6;
+    if (BlHandleDrawnApart(c)) return f == 1 ? 29 : 28;
     return f;
 }
 static const float* Reload_HoldCurl() { const TrMag* t = g_hcState != HC_NONE ? TrMagOf(g_hcKind) : nullptr; return t ? t->curl : nullptr; }
@@ -8244,6 +8587,49 @@ static void Pickup_Got(void* nw, const HSlot& was)
                          g_rWant ? "a gun was on its way into your hand" : !HolstersVisible() ? "the holsters weren't showing just then" :
                          "your empty gun hand couldn't take it just then: it held something else");
 }
+static struct HRet g_reviveRet = {};
+static void*  g_reviveWeapon = nullptr;            // CTInventory.BactaHealer (InventoryGroup 10)
+static void*  g_reviveSM     = nullptr;            // CloneWeapons.BactaHealer StaticMesh
+static void*  g_reviveDef    = nullptr;            // BactaHealerAttachment DefaultObject (skins)
+static float  g_reviveDefDS  = 1.0f;
+static bool   g_reviveHeld   = false;              // gun hand manually holding the bacta revive tool
+static bool   g_reviveInSlot = false;              // gun hand hovering near the back-of-hip revive holster
+static bool   g_reviveJustGrabbed = false;         // prevents toggle-grip from dropping on the grab frame
+static bool   Revive_On()
+{
+    return g_cfg.reviveHolster && g_cfg.holsters && g_cfg.hands && g_cfg.thirdPersonWeapon &&
+           Motion_Active() && !VR_InScreenMode() && !g_scriptedNow && !g_calib && g_reviveSM != nullptr;
+}
+static bool   Revive_Holding() { return Revive_On() && g_reviveHeld; }
+static bool   Revive_GameWeaponActive()
+{
+    return g_weaponActor && GetTickCount() - g_weaponSeenMs < 400 &&
+           (GroupOf(g_weaponActor) == 10 || strstr(g_weaponName, "BactaHealer") != nullptr);
+}
+static float  ReviveScale() { return (0.22f * g_cfg.worldScale / 28.5f) * g_cfg.gunSize; }
+static bool   ReviveSlotFrame(V3& P, V3& F, V3& R, V3& U)
+{
+    Pose H;
+    if (!g_hsYawInit || !HeadPose(H)) return false;
+    float c = cosf(g_hsYaw), sn = sinf(g_hsYaw);
+    V3 fwd = v3(c, sn, 0), right = v3(-sn, c, 0), up = v3(0, 0, 1);
+    float side = g_cfg.leftHanded ? -1.0f : 1.0f;
+    P = add(H.pos, add(add(mul(fwd, -g_cfg.holsterReviveBack), mul(right, side * g_cfg.holsterReviveSide)), mul(up, -g_cfg.holsterReviveDown)));
+    F = norm(add(mul(up, -0.85f), mul(fwd, -0.52f)));
+    U = norm(add(mul(fwd, -0.85f), mul(up, 0.52f)));
+    R = cross(U, F);
+    return true;
+}
+static void   RevivePoseFromFrame(V3 Pt, V3 Ft, V3 Ut, FVector& loc, FRotator& rot)
+{
+    const float k = ReviveScale();
+    V3 Pw = ToWorldPos(Pt), Fw = ToWorldDir(Ft), Uw = ToWorldDir(Ut);
+    // BactaHealer grip sits near (x=0, y=0, z=+5); paddles point along +X.
+    V3 O = add(sub(Pw, mul(Uw, 5.0f * k)), mul(Fw, 2.0f * k));
+    loc.X = O.x; loc.Y = O.y; loc.Z = O.z;
+    rot = RotFromAxes(Fw, Uw);
+}
+
 static void ScanInventory()
 {
     HOffs* o = HO();
@@ -8260,8 +8646,30 @@ static void ScanInventory()
         if (att && s >= 0) {
             HSlot& sl = g_slots[s];
             if (!sl.weapon || (s == SL_RIFLE && g == g_lastRifleGroup && sl.group != g_lastRifleGroup)) { sl.weapon = inv; sl.group = g; }
+        } else if (att && (g == 10 || (UE2_ObjName(inv) && strstr(UE2_ObjName(inv), "BactaHealer")))) {
+            g_reviveWeapon = inv;
+            void* def = UE2_DefaultObject(att);
+            g_reviveDef = def;
+            g_reviveSM = (def && !IsBadReadPtr((uint8_t*)def + o->sm, 4)) ? *(void**)((uint8_t*)def + o->sm) : nullptr;
+            int ds2 = UE2_DrawScaleOffset(); if (ds2 < 0x28 || ds2 > 0x1000) ds2 = o->ds;
+            g_reviveDefDS = (def && ds2 > 0 && !IsBadReadPtr((uint8_t*)def + ds2, 4)) ? *(float*)((uint8_t*)def + ds2) : 1.0f;
+            if (!(g_reviveDefDS > 0.001f && g_reviveDefDS < 100.0f)) g_reviveDefDS = 1.0f;
         }
         inv = next;
+    }
+    if (g_reviveWeapon && !g_reviveSM) {
+        static bool triedFind = false;
+        if (!triedFind) {
+            triedFind = true;
+            g_reviveSM = UE2_FindStaticMesh("BactaHealer", "weapons.CloneWeapons.BactaHealer");
+        }
+    }
+    {
+        static bool loggedRevive = false;
+        if (g_reviveSM && !loggedRevive) {
+            loggedRevive = true;
+            Log("Revive holster: BactaHealer ready (back of hip)");
+        }
     }
     int ds = UE2_DrawScaleOffset();                    // (found by experiment when the held gun is first drawn)
     if (ds < 0x28 || ds > 0x1000) ds = o->ds;
@@ -8526,6 +8934,7 @@ static bool Holster_GunOut() { return !Holster_On() || (g_rHold && !g_rWant); }
 static bool Holster_HandBusy(int hand)
 {
     if (!g_cfg.holsters) return false;
+    if (hand == 1 && (g_reviveHeld || g_reviveInSlot)) return true;
     if (hand == 0 && Module_Busy()) return true;
     if (Grenade_Busy(hand)) return true;
     if (NowSec() - g_hsActT[hand] < 0.35) return true;
@@ -8539,6 +8948,9 @@ static void Holster_Reset()
     g_inSlot[0] = g_inSlot[1] = -1;
     g_lastRifleGroup = 1; g_lastModGroup = 2;
     g_offHeld = false; g_pkWant = nullptr; g_pkPawn = nullptr; g_pkSteady = 0;
+    g_reviveWeapon = g_reviveSM = g_reviveDef = nullptr;
+    g_reviveHeld = g_reviveUsing = g_reviveInSlot = g_reviveJustGrabbed = false;
+    g_reviveRet.weapon = nullptr;
     Module_Reset();
 }
 
@@ -8639,6 +9051,49 @@ static void GrabMissLog(V3 p)
         bd * 100.0f, kSlotName[best], SlotRadius(best) * 100.0f, WrapPi(g_hsHead - g_hsYaw) / kDeg, lo / kDeg, hi / kDeg);
 }
 
+static bool g_shCycleActive = false;       // currently timing a hold-grip at the gun-hand shoulder
+static bool g_shCycleDone = false;         // already cycled during this hold at the shoulder
+static double g_shCycleT0 = 0.0;           // when the hold at the shoulder began
+static bool g_shCycleFromGrab = false;     // true if this grip press began empty-handed (grabbed SL_RIFLE)
+
+static void Module_ClearBareAndHeld();
+static bool CycleWeapon()
+{
+    // Cycle across carried ammo-having weapon groups: DC-17m modes (1,2,3), pistol (4), picked-up (5), plus any extra (6)
+    void* pw = PawnWeapon(); if (!pw) pw = g_weaponActor;
+    int curG = pw ? GroupOf(pw) : (g_weaponActor ? GroupOf(g_weaponActor) : -1);
+    if (curG < 1 || curG > 6) curG = 0;
+    int chosenG = 0; void* chosenW = nullptr;
+    for (int step = 1; step <= 6; ++step) {
+        int g = ((curG - 1 + step) % 6) + 1;
+        if (curG == 0) g = step;
+        if (g == curG) continue;
+        void* w = InvWeaponOfGroup(g);
+        if (!w || !WeaponHasAmmo(w)) continue;
+        chosenG = g; chosenW = w;
+        break;
+    }
+    if (!chosenW) {
+        Buzz(1, 450, 0.03); BuzzLater(1, 0.07, 450, 0.03);
+        if (g_hsLogs++ < 60) Log("Holsters: shoulder grip cycle - no other weapon with ammo");
+        return false;
+    }
+    // Clear bare/kept attachment state so cycling always equips a usable firing weapon
+    Module_ClearBareAndHeld();
+    DWORD ms = GetTickCount();
+    g_rHold = true; g_offHeld = false; g_rWant = chosenW; g_rWantMs = ms;
+    g_reqGroup = chosenG; g_reqNextMs = 0;
+    g_ffTarget = g_cfg.fastSwap ? chosenW : nullptr; g_ffUntil = ms + 3000;
+    bool ok = !RefusesSwitch(pw) && RequestSwitch(chosenG);
+    if (ok) g_reqNextMs = ms + 150;
+    Snd(g_cfg.sndGrab);
+    Buzz(1, 3999, 0.05); BuzzLater(1, 0.08, 2500, 0.04);
+    static const char* const gName[7] = { "?", "DC-17m blaster", "DC-17m sniper", "DC-17m anti-armour", "DC-15s pistol", "secondary", "extra" };
+    if (g_hsLogs++ < 80) Log("Holsters: shoulder grip cycle -> group %d (%s) [%s]", chosenG, (chosenG >= 1 && chosenG <= 6) ? gName[chosenG] : "?",
+                             ok ? "SwitchWeapon" : (RefusesSwitch(pw) ? "queued" : "SwitchWeapon NOT found"));
+    return true;
+}
+
 // Once per frame (input pump).
 static void Holster_Input(float dt)
 {
@@ -8650,13 +9105,46 @@ static void Holster_Input(float dt)
         if (r.weapon && !r.sounded && now - r.t0 >= kRetDur) { r.sounded = true; Snd(g_cfg.sndHolster); Buzz(h, 1500, 0.015); }
         if (r.weapon && now - r.t0 > kRetDur + 0.5) r.weapon = nullptr;
     }
-    if (!g_cfg.holsters) { g_rHold = true; g_lHold = false; g_rWant = nullptr; g_offHeld = false; g_pkWant = nullptr; g_inSlot[0] = g_inSlot[1] = -1; return; }
+    if (g_reviveRet.weapon && !g_reviveRet.sounded && now - g_reviveRet.t0 >= kRetDur) {
+        g_reviveRet.sounded = true; Snd(g_cfg.sndHolster); Buzz(1, 1500, 0.015);
+    }
+    if (g_reviveRet.weapon && now - g_reviveRet.t0 > kRetDur + 0.5) g_reviveRet.weapon = nullptr;
+    if (!g_cfg.holsters) {
+        g_rHold = true; g_lHold = false; g_rWant = nullptr; g_offHeld = false; g_pkWant = nullptr; g_inSlot[0] = g_inSlot[1] = -1;
+        g_shCycleActive = g_shCycleDone = false;
+        g_reviveHeld = g_reviveUsing = g_reviveInSlot = false;
+        return;
+    }
+    if (!g_cfg.reviveHolster || VR_InScreenMode() || g_scriptedNow || Turret_Active()) {
+        g_reviveHeld = g_reviveUsing = g_reviveInSlot = false;
+    }
+    bool toggle = g_cfg.gripMode == 1;
+    // Manual hip-holstered revive tool release (kept active even when CTPlayer enters PlayerUsing during an active revive!)
+    if (g_reviveHeld && !Menu_IsOpen()) {
+        if (g_reviveJustGrabbed) {
+            if (!eRGrip.down || !toggle) g_reviveJustGrabbed = false;
+        } else if ((toggle ? eRGrip.pressed : eRGrip.released) && !Scav_HandBusy(1)) {
+            Hand& rh = g_hand[1];
+            if (rh.grip.valid && rh.aim.valid) {
+                g_reviveRet.weapon = g_reviveSM; g_reviveRet.t0 = now;
+                g_reviveRet.P = rh.grip.pos; g_reviveRet.F = rh.aim.F; g_reviveRet.R = rh.aim.R; g_reviveRet.U = rh.aim.U;
+                g_reviveRet.sounded = false;
+            }
+            g_reviveHeld = false; g_reviveUsing = false; g_hsActT[1] = now;
+            Buzz(1, 1200, 0.015);
+            if (g_hsLogs++ < 60) Log("Revive holster: bacta revive tool returned to back of hip");
+        }
+        g_inSlot[0] = g_inSlot[1] = -1;
+        g_shCycleActive = g_shCycleDone = false;
+        return;
+    }
     if (Menu_IsOpen() || !Holster_On()) {                         // the menu, a turret, the bacta tool...: leave things as they are
         g_inSlot[0] = g_inSlot[1] = -1;
+        g_reviveInSlot = false;
+        g_shCycleActive = g_shCycleDone = false;
         if (!DualMode()) g_lHold = false;
         return;
     }
-    bool toggle = g_cfg.gripMode == 1;
     // ---- gun hand
     Hand& h = g_hand[1];
     int nearR = h.grip.valid ? NearestSlot(1, h.grip.pos) : -1;     // ('near' is a Windows macro)
@@ -8665,10 +9153,45 @@ static void Holster_Input(float dt)
     // squeeze go by that; what holds the holsters still for a reaching hand (g_inSlot) stays as it was.
     int reachR = nearR;
     if (reachR < 0 && !g_rHold && h.grip.valid) reachR = NearestSlot(1, h.grip.pos, true);
+    bool nearRev = false;
+    float dRev = 1e9f, dSlot = 1e9f;
+    if (Revive_On() && h.grip.valid) {
+        V3 rP, rF, rR, rU;
+        if (ReviveSlotFrame(rP, rF, rR, rU)) {
+            dRev = len(sub(h.grip.pos, rP));
+            nearRev = dRev < g_cfg.holsterRadius * 0.95f;
+        }
+        if (reachR >= 0 && g_slots[reachR].weapon) {
+            V3 sP, sF, sR, sU;
+            if (SlotFrame(reachR, sP, sF, sR, sU)) dSlot = len(sub(h.grip.pos, sP));
+        }
+    }
+    // When empty-handed and near both SL_REVIVE and another occupied slot (e.g. SL_HIP), whichever is closer wins.
+    bool revWins = nearRev && !g_rHold && !g_rWant && dRev < dSlot;
+    if (revWins && !g_reviveInSlot) Buzz(1, 600, 0.012);
+    g_reviveInSlot = revWins;
+    if (revWins) { nearR = -1; reachR = -1; }
     static int lastReach = -1;
     if (!(g_rHold && !g_rWant) && reachR >= 0 && reachR != lastReach && g_slots[reachR].weapon) Buzz(1, 600, 0.012);   // a gun here
     lastReach = reachR;
     g_inSlot[1] = nearR;
+    // Right-shoulder hold-grip fallback to cycle equipped weapon / DC-17m mode (ShoulderGripCycle=1)
+    bool cycleHeld = g_cfg.shoulderGripCycle && reachR == SL_RIFLE && eRGrip.down && !Grenade_Busy(1) && !Scav_HandBusy(1);
+    if (!cycleHeld) {
+        g_shCycleActive = false;
+        g_shCycleDone = false;
+        g_shCycleFromGrab = false;
+    } else if (!g_shCycleDone) {
+        if (!g_shCycleActive) {
+            g_shCycleActive = true;
+            g_shCycleT0 = now;
+            g_shCycleFromGrab = !g_rHold;
+        } else if (now - g_shCycleT0 >= (double)g_cfg.shoulderCycleHold) {
+            g_shCycleDone = true;
+            CycleWeapon();
+        }
+    }
+    bool skipToggleDrop = toggle && g_cfg.shoulderGripCycle && reachR == SL_RIFLE && (eRGrip.pressed || g_shCycleDone);
     // ---- (v161) your other hand at the gun on your back: its squeeze there takes that gun out as well - into your gun
     // hand, in place of the one it holds. (A hand reaching over its own shoulder is what most take "grab it from your
     // shoulder" to mean.) After a cell, an attachment or a grenade under that hand: those took the squeeze already.
@@ -8694,7 +9217,16 @@ static void Holster_Input(float dt)
         }
     }
     if (g_rHold) {
-        if (HoldLetsGo(g_offHeld, toggle, eRGrip.down, eRGrip.pressed, eRGrip.released, eLGrip.down) && !Scav_HandBusy(1)) LetGo(1);
+        if (toggle && g_cfg.shoulderGripCycle && reachR == SL_RIFLE && eRGrip.released && !g_shCycleDone && !Scav_HandBusy(1)) {
+            LetGo(1);                                              // quick tap at shoulder in toggle mode still holsters normally
+        } else if (!skipToggleDrop && HoldLetsGo(g_offHeld, toggle, eRGrip.down, eRGrip.pressed, eRGrip.released, eLGrip.down) && !Scav_HandBusy(1)) {
+            LetGo(1);
+        }
+    } else if (eRGrip.pressed && revWins && !Grenade_Busy(1) && !Scav_HandBusy(1)) {
+        g_reviveHeld = true; g_reviveJustGrabbed = toggle; g_reviveRet.weapon = nullptr; g_hsActT[1] = now;
+        Snd(g_cfg.sndGrab);
+        Buzz(1, 3999, 0.04);
+        if (g_hsLogs++ < 60) Log("Revive holster: bacta revive tool taken from back of hip");
     } else if (eRGrip.pressed && !Grenade_Busy(1) && !Scav_HandBusy(1)) {
         if (reachR >= 0) {
             if (Grab(reachR) && nearR < 0) {
@@ -8923,6 +9455,66 @@ static int Sg_Draws(HolsterDraw* out, int max)
     return n;
 }
 
+// DC-17m blaster left-side charging handle drawn apart while locked forward or being racked back.
+static int BlHandle_Draws(HolsterDraw* out, int max)
+{
+    CellRec* c = CurCell();
+    V3 gO, gX, gY, gZ;
+    if (max <= 0 || !BlHandleDrawnApart(c) || !GunFrameT(gO, gX, gY, gZ)) return 0;
+    WeaponCfg* w = GetWeaponCfg(g_weaponName);
+    void* sm = (w->sm && UE2_IsLive(w->sm)) ? w->sm : nullptr;
+    if (!sm) return 0;
+    const float kW = w->scale * g_gameDS;
+    const float kM = kW / g_cfg.worldScale;
+    V3 Ow = ToWorldPos(add(gO, mul(gX, c->boltPos * kM)));
+    HolsterDraw& d = out[0];
+    d.sm = sm; d.skinsFrom = g_heldTPDef;
+    d.loc.X = Ow.x; d.loc.Y = Ow.y; d.loc.Z = Ow.z;
+    d.rot = RotFromAxes(ToWorldDir(gX), ToWorldDir(gZ));
+    d.scale = kW;
+    d.filter = 30;
+    return 1;
+}
+// Manual hip-holstered bacta revive tool: drawn in the gun hand when held (unless the engine temporarily switched
+// to BactaHealer during an active PlayerUsing heal), or hanging on the back of the gun-hand hip when holstered.
+static int Revive_Draws(HolsterDraw* out, int max)
+{
+    if (max <= 0 || !Revive_On() || !g_reviveSM) return 0;
+    if (g_reviveHeld) {
+        if (Revive_GameWeaponActive()) return 0;
+        Hand& rh = g_hand[1];
+        if (!rh.grip.valid || !rh.aim.valid) return 0;
+        HolsterDraw& d = out[0];
+        d.sm = g_reviveSM; d.skinsFrom = g_reviveDef;
+        RevivePoseFromFrame(rh.grip.pos, rh.aim.F, rh.aim.U, d.loc, d.rot);
+        d.scale = ReviveScale();
+        d.filter = 0;
+        return 1;
+    }
+    if (!HolstersVisible()) return 0;
+    V3 P, F, R, U;
+    if (!ReviveSlotFrame(P, F, R, U)) return 0;
+    if (g_reviveRet.weapon && g_reviveRet.weapon == g_reviveSM) {
+        float t = (float)((NowSec() - g_reviveRet.t0) / kRetDur);
+        if (t >= 0.0f && t < 1.0f) {
+            float e = 1.0f - (1.0f - t) * (1.0f - t);
+            V3 f = add(mul(g_reviveRet.F, 1 - e), mul(F, e)), u = add(mul(g_reviveRet.U, 1 - e), mul(U, e));
+            if (len(f) > 0.2f && len(u) > 0.2f) {
+                P = add(mul(g_reviveRet.P, 1 - e), mul(P, e));
+                F = norm(f);
+                U = norm(sub(u, mul(F, dot(u, F))));
+                R = cross(U, F);
+            }
+        }
+    }
+    HolsterDraw& d = out[0];
+    d.sm = g_reviveSM; d.skinsFrom = g_reviveDef;
+    RevivePoseFromFrame(P, F, U, d.loc, d.rot);
+    d.scale = ReviveScale();
+    d.filter = 0;
+    return 1;
+}
+
 // The guns on your body you don't have out (drawn by the canvas hook with the held weapon's actor).
 int Motion_HolsterDraws(HolsterDraw* out, int max)
 {
@@ -8932,6 +9524,8 @@ int Motion_HolsterDraws(HolsterDraw* out, int max)
     if (n < max) n += Sg_Draws(out + n, max - n);       // the shotgun's slide and barrel assembly
     if (n < max) n += Cc_Draws(out + n, max - n);       // the concussion rifle's body broken open, its cells
     if (n < max) n += Bc_Draws(out + n, max - n);       // the bowcaster's magazine bars
+    if (n < max) n += BlHandle_Draws(out + n, max - n); // DC-17m blaster's locked/sliding charging handle
+    if (n < max) n += Revive_Draws(out + n, max - n);   // bacta revive tool (kept drawn during PlayerUsing!)
     if (n + 8 < max) n += Rl_Draws(out + n, max - n - 8);   // the rocket launcher's drums (leaving room for the guns on your
                                                         //  body and the DC-17m's modules)
     if (!HolstersVisible()) return n;
@@ -8980,7 +9574,12 @@ enum { MOD_SNIPER, MOD_AA, MOD_BL, MOD_N };
 static const char* const kModName[MOD_N] = { "sniper", "anti-armour", "blaster barrel" };
 // Each module's box in the gun model (model units: x forward, y right, z up) - read from the game's own models as it
 // starts (art.cpp's gun parts). The modules are only worn once they're read (ModulesOn, ModulesWorn, BarrelModule).
-static bool ModPartsReady() { return (Art_Ready() & ART_PARTS) && g_art.part[PART_SNIPER].n > 0 && g_art.part[PART_AA].n > 0; }
+static bool ModPartsReady()
+{
+    return (Art_Ready() & ART_PARTS) != 0 &&
+           (g_art.part[PART_SNIPER].n > 0 || g_art.part[PART_SNIPER].boxOnly) &&
+           (g_art.part[PART_AA].n > 0 || g_art.part[PART_AA].boxOnly);
+}
 static const float* ModBoxOf(int m)
 {
     static const float none[6] = { 0, 0, 0, 0, 0, 0 };
@@ -9064,6 +9663,11 @@ static bool Module_BlocksFire()
 {
     return g_mSwGroup != 0 || (g_mHeld >= 0 && (g_mPhase == MP_RAIL || (g_mPhase == MP_PULL && g_mS > kPullShow))) ||
            BareInHand() || KeptInHand();                       // the bare core: no barrel, no shot
+}
+static void Module_ClearBareAndHeld()
+{
+    g_bare = false; g_mKeep = 0; g_blGrab = false; g_mSwGroup = 0; g_mSwMod = -1;
+    if (g_mHeld >= 0) { g_mHeld = -1; g_mPhase = MP_NONE; g_mAtChest = false; }
 }
 static void Module_Reset()
 {
@@ -9485,6 +10089,7 @@ static void Module_Input(float)
     if (g_mHeld >= 0 && g_mPhase == MP_FREE && onGun == g_mHeld && g_mSwGroup != 1) { g_mHeld = -1; g_mPhase = MP_NONE; }
 
     if (g_mHeld < 0 && Grenade_Busy(0)) { g_mBrace = false; return; }   // that hand has a grenade
+    if (BlHandle_Busy() || BlHandle_WantGrab()) { g_mBrace = false; g_blGrab = false; return; }   // locked DC-17m charging handle takes priority over barrel removal
     if (g_mHeld < 0) {
         // The blaster barrel never comes off from a brace (the blaster is the mode you fight in: a bracing hand that
         // slips forward mustn't cost you your barrel) - only by hand, below.

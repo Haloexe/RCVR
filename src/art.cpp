@@ -31,6 +31,7 @@ Art g_art;
 namespace {
 
 ArtLogFn s_log = nullptr;
+bool s_moddedCompat = true;
 #define ALOG(...) do { if (s_log) s_log(__VA_ARGS__); } while (0)
 
 // ============================================================ reading bytes
@@ -242,12 +243,19 @@ struct SkelMesh {
     std::vector<SkTri> tris;
     std::vector<SkInfl> infl;
     std::vector<std::vector<std::pair<float, int>>> pointInfl;   // per point: (weight, bone), in the file's order
+    std::vector<V3> lod0Points;
+    std::vector<SkWedge> lod0Wedges;
+    std::vector<SkTri> lod0Tris;
     int Bone(const char* n) const { for (size_t i = 0; i < bones.size(); ++i) if (bones[i].name == n) return (int)i; return -1; }
     std::string TriTex(const SkTri& t) const
     {
         if (t.mat < 0 || t.mat >= (int)matTex.size()) return "";
         int ti = matTex[t.mat];
         return (ti >= 0 && ti < (int)texNames.size()) ? texNames[ti] : "";
+    }
+    std::string Lod0TriTex(const SkTri& t) const
+    {
+        return (t.mat >= 0 && t.mat < (int)texNames.size()) ? texNames[t.mat] : "";
     }
 };
 template <class F> void Arr(Rd& r, F f) { int n = r.count(); for (int i = 0; i < n && r.ok; ++i) f(); }
@@ -299,20 +307,55 @@ bool ReadSkelMesh(const Package& k, const char* name, SkelMesh& m)
     Arr(r, [&] { r.idx(); r.idx(); r.skip(64); });            // sockets
     if (version >= 6) r.i32();
     int nl = r.count(16);
-    for (int l = 0; l < nl && r.ok; ++l) {                    // the LOD models (read past)
+    for (int l = 0; l < nl && r.ok; ++l) {                    // LOD 0 captured for modded display fallback; others skipped
         if (k.ver >= 146) r.i32();
         Arr(r, [&] { r.u32(); });
         Arr(r, [&] { r.skip(16); });
         r.i32();
-        Arr(r, [&] { r.skip(18); }); Arr(r, [&] { r.skip(18); });
-        Arr(r, [&] { r.u16(); }); r.i32();
-        Arr(r, [&] { r.u16(); }); r.i32();
-        r.skip(12);
-        Arr(r, [&] { r.skip(32); });
-        Lazy(r, base, [&] { r.skip(8); });
-        Lazy(r, base, [&] { r.skip(10); });
-        Lazy(r, base, [&] { r.skip(8); });
-        Lazy(r, base, [&] { r.skip(12); });
+        if (l == 0) {
+            struct RigidSec { uint16_t mat, firstFace, totalFaces; };
+            std::vector<RigidSec> rsecs;
+            Arr(r, [&] {
+                RigidSec rs;
+                rs.mat = r.u16();
+                r.skip(12);
+                rs.firstFace = r.u16();
+                rs.totalFaces = r.u16();
+                rsecs.push_back(rs);
+            });
+            Arr(r, [&] { r.skip(18); });
+            Arr(r, [&] { r.u16(); }); r.i32();
+            Arr(r, [&] { r.u16(); }); r.i32();
+            r.skip(12);
+            Arr(r, [&] { r.skip(32); });
+            Lazy(r, base, [&] { r.skip(8); });
+            Lazy(r, base, [&] { SkWedge w; w.point = r.u16(); w.u = r.f32(); w.v = r.f32(); m.lod0Wedges.push_back(w); });
+            Lazy(r, base, [&] { SkTri t; t.w[0] = r.u16(); t.w[1] = r.u16(); t.w[2] = r.u16(); t.mat = r.u8(); t.aux = r.u8(); t.smooth = 0; m.lod0Tris.push_back(t); });
+            Lazy(r, base, [&] { V3 p; p.x = r.f32(); p.y = r.f32(); p.z = r.f32(); m.lod0Points.push_back(p); });
+            bool lodOk = true;
+            for (const SkWedge& w : m.lod0Wedges) if (w.point >= (int)m.lod0Points.size()) { lodOk = false; break; }
+            for (const SkTri& t : m.lod0Tris)
+                for (int j = 0; j < 3; ++j) if (t.w[j] >= (int)m.lod0Wedges.size()) { lodOk = false; break; }
+            if (lodOk) {
+                for (const RigidSec& rs : rsecs) {
+                    int endF = (int)rs.firstFace + (int)rs.totalFaces;
+                    if (endF > (int)m.lod0Tris.size()) endF = (int)m.lod0Tris.size();
+                    for (int fi = (int)rs.firstFace; fi < endF; ++fi) m.lod0Tris[fi].mat = rs.mat;
+                }
+            } else {
+                m.lod0Points.clear(); m.lod0Wedges.clear(); m.lod0Tris.clear();
+            }
+        } else {
+            Arr(r, [&] { r.skip(18); }); Arr(r, [&] { r.skip(18); });
+            Arr(r, [&] { r.u16(); }); r.i32();
+            Arr(r, [&] { r.u16(); }); r.i32();
+            r.skip(12);
+            Arr(r, [&] { r.skip(32); });
+            Lazy(r, base, [&] { r.skip(8); });
+            Lazy(r, base, [&] { r.skip(10); });
+            Lazy(r, base, [&] { r.skip(8); });
+            Lazy(r, base, [&] { r.skip(12); });
+        }
         r.skip(24);
     }
     if (version < 5) r.i32();
@@ -1069,13 +1112,44 @@ bool MakeDisplays(const Package& anim, const Package& tex, Art& a)
             int ch = -1;
             for (int c = 0; c < 4; ++c) if (rc.mat[c] && tn == rc.mat[c]) ch = c;
             if (ch < 0) continue;
-            if (nv + 3 > (int)(sizeof(a.dispVert) / sizeof(a.dispVert[0]))) return false;
+            if (nv + 3 > (int)(sizeof(a.dispVert) / sizeof(a.dispVert[0]))) {
+                if (!s_moddedCompat) return false;
+                nv = start - 1;                               // force LOD0 fallback below
+                break;
+            }
             for (int j : { 1, 0, 2 }) {
                 const SkWedge& w = m.wedges[t.w[j]];
                 DVert& o = a.dispVert[nv++];
                 Put3(o.p, InFrame(B[at], m.points[w.point]) + v3(rc.off[ch][0], rc.off[ch][1], rc.off[ch][2]));
                 o.u = w.u; o.v = w.v; o.ch = ch;
             }
+        }
+        if (nv - start != rc.n && s_moddedCompat && !m.lod0Tris.empty()) {
+            nv = start;
+            bool aaLod0 = false;
+            for (const SkTri& t : m.lod0Tris) {
+                std::string tn = m.Lod0TriTex(t);
+                int ch = -1;
+                for (int c = 0; c < 4; ++c) if (rc.mat[c] && tn == rc.mat[c]) ch = c;
+                if (ch < 0 && d == 2 && tn == "DC17mDigit1") {
+                    bool uvOk = true;
+                    for (int j = 0; j < 3 && uvOk; ++j) {
+                        const SkWedge& w = m.lod0Wedges[t.w[j]];
+                        if (!(w.u >= 0.89f && w.u <= 1.01f && w.v >= 0.35f && w.v <= 0.52f)) uvOk = false;
+                    }
+                    if (uvOk) { ch = 2; aaLod0 = true; }
+                }
+                if (ch < 0) continue;
+                if (nv + 3 > (int)(sizeof(a.dispVert) / sizeof(a.dispVert[0]))) return false;
+                V3 off = (d == 2 && aaLod0) ? v3(-0.42, 0.0, 0.0) : v3(rc.off[ch][0], rc.off[ch][1], rc.off[ch][2]);
+                for (int j : { 1, 0, 2 }) {
+                    const SkWedge& w = m.lod0Wedges[t.w[j]];
+                    DVert& o = a.dispVert[nv++];
+                    Put3(o.p, InFrame(B[at], m.lod0Points[w.point]) + off);
+                    o.u = w.u; o.v = w.v; o.ch = ch;
+                }
+            }
+            if (nv - start == rc.n) ALOG("Game art: %s's counter matched via LOD0 fallback (%d corners)", rc.mesh, rc.n);
         }
         if (nv - start != rc.n) { ALOG("Game art: %s's counter came out with %d corners (not %d)", rc.mesh, nv - start, rc.n); nv = start; return false; }
         a.gunDisp[d].v = &a.dispVert[start]; a.gunDisp[d].n = rc.n;
@@ -1089,6 +1163,33 @@ bool MakeDisplays(const Package& anim, const Package& tex, Art& a)
     if (!made) return false;
     Image img;
     if (!ReadTexture(tex, "HudArmsDC17m", "DC17mAmmo", img, kAmmoTexW, kAmmoTexH)) return false;
+    if (s_moddedCompat) {
+        int minA = 255;
+        for (int i = 0; i < kAmmoTexW * kAmmoTexH; ++i)
+            if (img.px[(size_t)i * 4 + 3] < minA) minA = img.px[(size_t)i * 4 + 3];
+        if (minA >= 250) {
+            bool appliedMask = false;
+            Image mask;
+            if (ReadTexture(tex, "HudArmsDC17m", "DC17mAmmoEmissionMask", mask, kAmmoTexW, kAmmoTexH) && mask.w == kAmmoTexW && mask.h == kAmmoTexH) {
+                int minMA = 255;
+                for (int i = 0; i < kAmmoTexW * kAmmoTexH; ++i)
+                    if (mask.px[(size_t)i * 4 + 3] < minMA) minMA = mask.px[(size_t)i * 4 + 3];
+                if (minMA < 200) {
+                    for (int i = 0; i < kAmmoTexW * kAmmoTexH; ++i)
+                        img.px[(size_t)i * 4 + 3] = mask.px[(size_t)i * 4 + 3];
+                    appliedMask = true;
+                    ALOG("Game art: DC17mAmmo alpha taken from DC17mAmmoEmissionMask");
+                }
+            }
+            if (!appliedMask) {
+                for (int i = 0; i < kAmmoTexW * kAmmoTexH; ++i) {
+                    uint8_t* c = &img.px[(size_t)i * 4];
+                    c[3] = std::max(c[0], std::max(c[1], c[2]));
+                }
+                ALOG("Game art: DC17mAmmo alpha derived from luminance");
+            }
+        }
+    }
     for (int i = 0; i < kAmmoTexW * kAmmoTexH; ++i) {
         const uint8_t* c = &img.px[(size_t)i * 4]; int al = c[3];
         a.ammoTex[i] = ARGB((c[0] * al + 127) / 255, (c[1] * al + 127) / 255, (c[2] * al + 127) / 255, al);
@@ -1121,6 +1222,23 @@ bool MakeCells(const Package& anim, const Package& tex, Art& a)
                 P.push_back(InFrame(B[at], m.points[w.point]) - bone); UV.push_back(w.u); UV.push_back(w.v);
             }
         }
+        if (P.empty() && s_moddedCompat) {
+            for (const SkTri& t : m.tris) {
+                bool on = true;
+                for (int j = 0; j < 3 && on; ++j) on = AllBones(m, m.wedges[t.w[j]].point, [](const std::string& n) { return n == "Clip"; });
+                if (!on) continue;
+                float au = 0.0f, av = 0.0f;
+                for (int j = 0; j < 3; ++j) { au += m.wedges[t.w[j]].u; av += m.wedges[t.w[j]].v; }
+                au /= 3.0f; av /= 3.0f;
+                if (c == 0 && av < 0.35f) continue;           // HudArmsDC17m: exclude charge-bar tris
+                if (c == 1 && au > 0.45f) continue;           // HudArmsSniper: exclude charge-bar tris
+                for (int j : { 1, 0, 2 }) {
+                    const SkWedge& w = m.wedges[t.w[j]];
+                    P.push_back(InFrame(B[at], m.points[w.point]) - bone); UV.push_back(w.u); UV.push_back(w.v);
+                }
+            }
+            if (!P.empty()) ALOG("Game art: %s's cell matched via Clip-bone fallback (%d corners)", meshes[c], (int)P.size());
+        }
         const int cnt = (int)P.size();                        // (v165: a mod's own model of it, if it's one that can be drawn)
         if (cnt != counts[c]) ALOG("Game art: %s's cell came out with %d corners (the game's own has %d: a mod's model?)%s", meshes[c], cnt, counts[c],
                                    cnt >= 36 && cnt <= 1500 ? " - used as it is" : "");
@@ -1152,9 +1270,14 @@ bool MakeCells(const Package& anim, const Package& tex, Art& a)
 // degrees apart kept sharp; the tail's inner ring shaded as if it faced out), and its texture
 bool MakeRound(const Package& sm, const Package& pick, Art& a)
 {
+    a.roundVertCount = 0;
     StaticMesh s;
     if (!ReadStaticMesh(sm, "DC17mAntiArmorAmmo", s)) return false;
-    if ((int)s.idx.size() != kRoundVerts) { ALOG("Game art: the round has %d corners (not %d)", (int)s.idx.size(), kRoundVerts); return false; }
+    if (!s_moddedCompat) {
+        if ((int)s.idx.size() != kRoundVerts) { ALOG("Game art: the round has %d corners (not %d)", (int)s.idx.size(), kRoundVerts); return false; }
+    } else if (s.idx.size() < 3 || s.idx.size() > (size_t)kMaxRoundVerts || (s.idx.size() % 3) != 0) {
+        ALOG("Game art: the round has %d corners (max %d)", (int)s.idx.size(), kMaxRoundVerts); return false;
+    }
     std::vector<V3> P; std::vector<uint64_t> K; std::vector<int> src;
     for (size_t f = 0; f * 3 < s.idx.size(); ++f)
         for (int j : { 1, 0, 2 }) { int i = s.idx[f * 3 + j]; P.push_back(Mirror(s.pos[i])); K.push_back(PlaceKey(Mirror(s.pos[i]), 10000.0)); src.push_back(i); }
@@ -1165,6 +1288,8 @@ bool MakeRound(const Package& sm, const Package& pick, Art& a)
         RoundVert& o = a.roundVert[i];
         Put3(o.p, P[i]); Put3(o.n, N[i]); o.u = s.uv[src[i] * 2]; o.v = s.uv[src[i] * 2 + 1];
     }
+    a.roundVertCount = (int)P.size();
+    if (a.roundVertCount != kRoundVerts) ALOG("Game art: anti-armour round loaded with %d corners (stock %d)", a.roundVertCount, kRoundVerts);
     Image img;
     if (!ReadTexture(pick, "ClonePickups", "AntiArmorBox", img, kRoundTexW, kRoundTexH)) return false;
     for (int i = 0; i < kRoundTexW * kRoundTexH; ++i) { const uint8_t* c = &img.px[(size_t)i * 4]; a.roundTex[i] = ARGB(c[0], c[1], c[2], 255); }
@@ -1327,6 +1452,7 @@ const PartRecipe kParts[PART_N] = {
                                                                                                            //  breech: not the sights)
     { "WookieeRocket",     PR_PIECES, { 8.92f, -13.0f, 6.62f, 38.49f, 13.01f, 31.78f }, -1e9f, 120 },     // its rockets
     { "WookieeRocket",     PR_PIECES, { 8.92f, -4.53f, 6.62f, 38.49f, 4.54f, 15.7f }, -1e9f, 24 },        // the one in the bottom tube
+    { "DC17mBlaster",      PR_PIECES, { 16.55f, -5.35f, 9.75f, 17.88f, -3.20f, 12.65f }, -1e9f, 0 },       // the left-side charging handle (RCR)
 };
 // (main.cpp MagPiece: a piece of the DC-17m's power cell, on either side of the gun)
 bool CellPiece(V3 lo, V3 hi)
@@ -1380,6 +1506,43 @@ bool MakeParts(const Package& sm, Art& a)
         const V3 blo = v3(rc.box[0] - 0.02, rc.box[1] - 0.02, rc.box[2] - 0.02), bhi = v3(rc.box[3] + 0.02, rc.box[4] + 0.02, rc.box[5] + 0.02);
         auto inBox = [&](V3 p) { return p.x >= blo.x && p.y >= blo.y && p.z >= blo.z && p.x <= bhi.x && p.y <= bhi.y && p.z <= bhi.z; };
         bool round2 = false;
+        if (pi == PART_BLHANDLE) {
+            // DC-17m blaster left-side charging handle (RCR: 36 disjoint tris in sec 2, box ~x=16.60..17.82 y=-5.29..-3.26 z=9.79..12.59).
+            // Matches only when every triangle touching the box lies completely inside it (partial == 0).
+            int inTris = 0, partial = 0;
+            V3 bLo = v3(1e30, 1e30, 1e30), bHi = v3(-1e30, -1e30, -1e30);
+            for (size_t sc = 0; sc < s.sec.size(); ++sc) {
+                const StaticMesh::Sec& sec = s.sec[sc];
+                for (int t = 0; t < sec.nTris; ++t) {
+                    int hits = 0;
+                    V3 tp[3];
+                    for (int j = 0; j < 3; ++j) {
+                        tp[j] = s.pos[s.idx[sec.first + t * 3 + j]];
+                        if (inBox(tp[j])) ++hits;
+                    }
+                    if (hits == 3) {
+                        ++inTris;
+                        for (int j = 0; j < 3; ++j) {
+                            bLo = v3(std::min(bLo.x, tp[j].x), std::min(bLo.y, tp[j].y), std::min(bLo.z, tp[j].z));
+                            bHi = v3(std::max(bHi.x, tp[j].x), std::max(bHi.y, tp[j].y), std::max(bHi.z, tp[j].z));
+                        }
+                    } else if (hits > 0) {
+                        ++partial;
+                    }
+                }
+            }
+            if (inTris > 0 && partial == 0) {
+                PartPts& o = a.part[pi];
+                o.p = nullptr; o.n = 0; o.boxOnly = true;
+                double b[6] = { bLo.x, bLo.y, bLo.z, bHi.x, bHi.y, bHi.z };
+                for (int k = 0; k < 6; ++k) o.box[k] = (float)(floor(b[k] * 100.0 + 0.5) / 100.0);
+                ALOG("Game art: DC-17m blaster charging handle matched (%d tris, box %.2f..%.2f / %.2f..%.2f / %.2f..%.2f)",
+                     inTris, o.box[0], o.box[3], o.box[1], o.box[4], o.box[2], o.box[5]);
+                return true;
+            }
+            ALOG("Game art: DC-17m blaster charging handle not separate (in=%d partial=%d) - active handle reload off", inTris, partial);
+            return false;
+        }
         if (rc.rule == PR_MODULE) {
             // a piece is the module's when at most a quarter of its vertices are where the blaster model has one (and
             // it isn't the power cell's)
@@ -1412,6 +1575,40 @@ bool MakeParts(const Package& sm, Art& a)
         const int cnt = (int)pts.size();
         bool fits = cnt == rc.n;
         if (!fits) {
+            // RCR / modded DC-17m fallback: on Republic Commando Remastered, the sniper module, anti-armour launcher
+            // and blaster barrel live in their own forward-most mesh section (disjoint in max-X from the receiver/core).
+            // Record that section's non-cell bounding box with boxOnly=true so main.cpp can filter by section box.
+            if (s_moddedCompat && (pi == PART_SNIPER || pi == PART_AA || pi == PART_BARREL)) {
+                double minHiX = (pi == PART_SNIPER) ? 50.0 : (pi == PART_AA) ? 38.0 : 36.0;
+                int bestSec = -1; double bestHiX = -1e30;
+                V3 bLo = v3(0, 0, 0), bHi = v3(0, 0, 0);
+                int bestTris = 0;
+                for (size_t sc = 0; sc < s.sec.size(); ++sc) {
+                    V3 sLo = v3(1e30, 1e30, 1e30), sHi = v3(-1e30, -1e30, -1e30);
+                    bool any = false;
+                    for (const Piece& p : Pieces(s, (int)sc)) {
+                        if (CellPiece(p.lo, p.hi)) continue;
+                        for (int v : p.v) {
+                            const V3 q = s.pos[v];
+                            sLo = v3(std::min(sLo.x, q.x), std::min(sLo.y, q.y), std::min(sLo.z, q.z));
+                            sHi = v3(std::max(sHi.x, q.x), std::max(sHi.y, q.y), std::max(sHi.z, q.z));
+                            any = true;
+                        }
+                    }
+                    if (any && sHi.x > minHiX && sHi.x > bestHiX) {
+                        bestHiX = sHi.x; bestSec = (int)sc; bLo = sLo; bHi = sHi; bestTris = s.sec[sc].nTris;
+                    }
+                }
+                if (bestSec >= 0) {
+                    PartPts& o = a.part[pi];
+                    o.p = nullptr; o.n = 0; o.boxOnly = true;
+                    double b[6] = { bLo.x, bLo.y, bLo.z, bHi.x, bHi.y, bHi.z };
+                    for (int k = 0; k < 6; ++k) o.box[k] = (float)(floor(b[k] * 100.0 + 0.5) / 100.0);
+                    ALOG("Game art: part %d of %s matched via section %d box (%.2f..%.2f / %.2f..%.2f / %.2f..%.2f, %d tris)",
+                         pi, rc.mesh, bestSec, o.box[0], o.box[3], o.box[1], o.box[4], o.box[2], o.box[5], bestTris);
+                    return true;
+                }
+            }
             // A mod's model. The DC-17m's attachments are told from what the blaster hasn't got, which holds for another
             // model of them too - as long as that's an attachment, not the whole gun come out different: some of the model,
             // and not from end to end. The other parts are boxes measured on the game's own models: those guns stay whole.
@@ -1426,7 +1623,7 @@ bool MakeParts(const Package& sm, Art& a)
         if (!fits || used + cnt > cap) return false;
         PartPts& o = a.part[pi];
         for (int i = 0; i < cnt; ++i) Put3(a.partPt[used + i], pts[i]);
-        o.p = &a.partPt[used]; o.n = cnt; used += cnt;
+        o.p = &a.partPt[used]; o.n = cnt; o.boxOnly = false; used += cnt;
         double b[6] = { lo.x, lo.y, lo.z, hi.x, hi.y, hi.z };
         for (int k = 0; k < 6; ++k) o.box[k] = (float)(round2 ? floor(b[k] * 100.0 + 0.5) / 100.0 : b[k]);   // (a module's: to the hundredth, as
         return true;                                                                                       //  RCVR placed them by)
@@ -1531,9 +1728,10 @@ static bool MakeUnders(const Package& sm, Art& a)
 
 }   // namespace
 
-int Art_Load(const char* gameData, Art& out, ArtLogFn log)
+int Art_Load(const char* gameData, Art& out, ArtLogFn log, bool moddedCompat)
 {
     s_log = log;
+    s_moddedCompat = moddedCompat;
     std::string root = gameData ? gameData : "";
     if (!root.empty() && root.back() != '/' && root.back() != '\\') root += '/';
     Package anim, tex, pick, fx, sm;
@@ -1566,6 +1764,7 @@ int Art_Load(const char* gameData, Art& out, ArtLogFn log)
 #include <windows.h>
 void Log(const char* fmt, ...);                           // main.cpp
 const char* RCVR_Dir();                                   // main.cpp: the game's System folder (ends in a backslash)
+bool RCVR_ModdedAssetCompat();                            // main.cpp: g_cfg.moddedAssetCompat
 static volatile LONG g_artState = 0;                      // 0 not started, 1 reading, 2 done
 static volatile LONG g_artGot = 0;
 static DWORD WINAPI ArtMain(LPVOID)
@@ -1574,7 +1773,9 @@ static DWORD WINAPI ArtMain(LPVOID)
     char root[MAX_PATH];
     snprintf(root, sizeof(root), "%s..\\", RCVR_Dir());
     int got = 0;
-    try { got = Art_Load(root, g_art, Log); }
+    bool compat = RCVR_ModdedAssetCompat();
+    Log("Game art: modded asset compatibility %s (ModdedAssetCompat=%d)", compat ? "on" : "off (strict stock)", compat ? 1 : 0);
+    try { got = Art_Load(root, g_art, Log, compat); }
     catch (...) { Log("Game art: not enough memory to read it"); }   // (a pack's huge textures, in the game's 2 GB)
     const char* names[9] = { "glove", "grip hands", "ammo counters", "power cells", "anti-armour round", "Trandoshan magazines", "scope overlay",
                              "gun parts", "gun undersides" };

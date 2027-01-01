@@ -480,6 +480,7 @@ void VR_HudEyeMap(float c[4], bool atDistance)
         s = tanf(fov * 0.5f * kPi / 180.0f) / g_gameT;
         if (s > 1.0f && !onVisor) s = 1.0f;
         sy = s * ((float)g_texW / (float)g_texH) * 0.75f;
+        if (onVisor) sy *= g_cfg.visorHeight;
         if (sy > 1.0f && !onVisor) sy = 1.0f;
         up = tanf(g_cfg.hudUp * kPi / 180.0f) / g_gameTv;
     }

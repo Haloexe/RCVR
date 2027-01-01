@@ -92,11 +92,14 @@ struct Config {
     float visorFov           = 100.0f; // (v160) the game's 3D visor (GameVisor=1, its Visor option on): sized so its HUD spans this
                                        // many degrees (84 = its own size, 0 = its own size). Before v160 HudFov sized it too: at
                                        // 55 the whole visor came out at about half its size, its rim round the middle of the view
+    float visorHeight        = 1.0f;   // vertical scale factor for the 3D helmet visor (~1.35-1.38 covers taller Quest 3 vertical FOV)
     float hudUp              = 0.0f;   // degrees the fitted HUD is raised (+) or lowered (-)
     bool  hud3D              = false;  // the HUD and the game's 3D visor at a distance of their own: each eye its own view (off: both eyes alike)
     float hudDistance        = 0.6f;   // ...metres off the HUD's readouts show
     float helmetDistance     = 0.15f;  // ...and the 3D visor's own frame
     float hudWidth           = 100.0f; // % of the HUD's own width: less pulls its left and right sides in towards the middle
+    float squadHudInset      = 0.0f;   // % of HUD width to shift the bottom-left squad member panel inward toward center (e.g. 6-10 on wide-FOV headsets)
+    bool  fixVisorIcons      = true;   // keep world-space marker icons un-squashed, fix RCHDEngine scaler window lookup, and remap RCR CloneVisorIcons squad icons
     bool  hands              = true;   // draw gloves on both controllers
     bool  showBody           = false;  // experimental: your whole commando body under you (head hidden; arms into your gloves)
     int   bodyHands          = 1;      // full body's hands: 1 its own (the guns sized to fit them), 2 its own (guns sized
@@ -159,6 +162,7 @@ struct Config {
                                        // (off: hidden, your eyes at the game's eye - as the game's own view has it)
     bool  dualPistols        = true;   // DC-15s: a second pistol in the left hand (left trigger fires it, no grenades)   // show the weapon's own ammo counter on the gun in your hand
     bool  physicalReload     = true;   // DC-17m: eject the power cell (B), take a new one from your chest, push it into the well
+    bool  blasterChargingHandle = false;// DC-17m blaster: when empty, left-side charging handle locks forward; pull back with grip after reload to fire
     bool  reloadFirst        = true;   // ...while the gun needs reloading, your free hand's squeeze at your chest takes a new
                                        // one even on a grenade (off: the grenade under your hand comes first)
     float magHoldFwd = 0.045f, magHoldIn = 0.030f, magHoldUp = 0.040f;   // metres: the cell in the free hand (forward, palm side, index side)
@@ -184,6 +188,12 @@ struct Config {
     float roundHoldFwd       = 0.0f;   // metres: slide the anti-armour round in your fingers forward (+) / back (-)
     bool  holsters           = true;   // weapons live on your body: grab them with the gun hand's grip (pistol on the hip,
                                        // DC-17m over the shoulder, a picked-up weapon over the other shoulder)
+    bool  reviveHolster      = false;  // bacta revive tool hangs on the back of the gun-hand hip: grab manually, right trigger revives
+    float holsterReviveBack  = 0.14f;  // metres behind headset (body frame)
+    float holsterReviveSide  = 0.16f;  // metres toward gun-hand side
+    float holsterReviveDown  = 0.58f;  // metres below headset
+    bool  shoulderGripCycle  = false;  // reach over gun-hand shoulder and hold grip to cycle equipped weapon / DC-17m mode (fallback)
+    float shoulderCycleHold  = 1.5f;   // seconds holding grip at gun-hand shoulder before cycling weapon
     int   gripMode           = 0;      // 0 = hold the grip to keep the gun, 1 = squeeze once to grab, again to let go
     bool  fastSwap           = true;   // skip the game's put-away / draw animations when you take a gun
     bool  pickupToHand       = true;   // (v161) a gun you pick up with a gun in your hand comes into your hand (the game is asked to
@@ -261,6 +271,7 @@ struct Config {
           keyUse = 'F', keyMenu = 0x1B, keyHeadlamp = 'X', keyCrouch = 'C';
     float screenDistance     = 2.5f;   // metres to the virtual screen (menus)
     float screenWidth        = 3.0f;   // metres wide
+    bool  moddedAssetCompat  = true;   // RCR / HD-mod asset fallbacks (LOD0 display, Clip-bone cell match, hi-poly round, section-box gun parts)
 };
 extern Config g_cfg;
 void LoadConfig(const char* iniPath);
@@ -429,6 +440,8 @@ int  Motion_HolsterDraws(HolsterDraw* out, int max);
 // blaster barrel an attachment too, without the barrel: Motion_HideGunMag gives the filter).
 bool Motion_HeldGunMesh(void** sm, void** skinsFrom);
 bool RCVR_BarrelCutOK();                             // main.cpp: the blaster barrel can be drawn apart from the core
+bool RCVR_ModdedAssetCompat();                       // main.cpp: g_cfg.moddedAssetCompat
+bool RCVR_BlHandleCutOK();                           // main.cpp: the DC-17m blaster charging handle can be drawn apart
 bool RCVR_SmgCutOK();                                // main.cpp: the Trandoshan SMG's clip and latch can be drawn apart
 bool RCVR_SgCutOK();                                 // main.cpp: the Trandoshan shotgun's slide and barrel assembly can be drawn apart
 bool RCVR_CcCutOK();                                 // main.cpp: the concussion rifle's cell, grip and body can be drawn apart

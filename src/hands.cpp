@@ -649,7 +649,7 @@ static void EnsureMagTexture(IDirect3DDevice9* dev)
 // The anti-armour round: the game's own model and texture, smooth-shaded.
 static IDirect3DTexture9* g_roundTex = nullptr;
 static IDirect3DDevice9*  g_roundTexDev = nullptr;
-static TVtx g_rv[8192];
+static TVtx g_rv[16384];
 static int  g_nrv = 0;
 static void EnsureTexture(IDirect3DDevice9* dev, IDirect3DTexture9*& tex, IDirect3DDevice9*& texDev, const unsigned int* src, int W, int H, const char* what)
 {
@@ -693,8 +693,9 @@ static void BuildRound(const MagDraw& m)
     HV3 O = hv(m.o[0], m.o[1], m.o[2]), F = hv(m.F[0], m.F[1], m.F[2]), U = hv(m.U[0], m.U[1], m.U[2]);
     HV3 Rm = hmul(hv(m.R[0], m.R[1], m.R[2]), -1.0f);       // the model's (mirrored) y
     if (!(Art_Ready() & ART_ROUND)) return;
-    if (g_nrv + kRoundVerts > (int)(sizeof(g_rv) / sizeof(g_rv[0]))) return;
-    for (int i = 0; i < kRoundVerts; ++i) {
+    int n = g_art.roundVertCount;
+    if (n <= 0 || g_nrv + n > (int)(sizeof(g_rv) / sizeof(g_rv[0]))) return;
+    for (int i = 0; i < n; ++i) {
         const RoundVert& v = g_art.roundVert[i];
         HV3 p = hadd(O, hmul(hadd(hadd(hmul(F, v.p[0]), hmul(Rm, v.p[1])), hmul(U, v.p[2])), m.k));
         HV3 n = hnorm(hadd(hadd(hmul(F, v.n[0]), hmul(Rm, v.n[1])), hmul(U, v.n[2])));
@@ -1091,6 +1092,7 @@ void Hands_Draw(IDirect3DDevice9* dev, int eye, bool inScene)
     sb->Release();
 
     static bool logged = false;
-    if (!logged) { logged = true; Log("Gloves drawn (%d triangles, %s%s)", (g_nv + g_ntv) / 3, inScene ? "depth-tested in the scene" : "overlay",
-                                      g_ntv ? ", the game's commando gloves" : ""); }
+    if (!logged) { logged = true; Log("Gloves drawn (%d triangles, %s%s, %s)", (g_nv + g_ntv) / 3, inScene ? "depth-tested in the scene" : "overlay",
+                                      g_ntv ? ", the game's commando gloves" : "",
+                                      commando ? "commando game model" : "plain VR gloves"); }
 }
